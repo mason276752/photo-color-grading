@@ -196,7 +196,7 @@ mod tests {
         let files = Files::default();
         let mut expect: HashMap<String, Vec<u8>> = HashMap::new();
         let mut stored: HashMap<String, Vec<u8>> = HashMap::new();
-        let mut flush = |files: &Files, stored: &mut HashMap<String, Vec<u8>>| {
+        let flush = |files: &Files, stored: &mut HashMap<String, Vec<u8>>| {
             for c in files.take_changes().unwrap() {
                 match c.container {
                     Some(b) => stored.insert(c.name, b),

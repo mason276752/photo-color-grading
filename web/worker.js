@@ -1,8 +1,8 @@
 // LightCraft runs here, off the page's main thread: decoding, editing commands and rendering never
 // freeze scrolling or the sliders. Messages are handled one at a time, in order.
 //
-// In:  init | open {name, bytes, browser?} | batch {seq, commands: [{id, params}], views: [request]} | export {options}
-// Out: ready {catalog} | opened {state, decodedBy} | batch {seq, results, state, frames} | exported {bytes, fileName, mime}
+// In:  init | open {files: [{name, bytes}], browser?} | clearStorage | batch {seq, commands: [{id, params}], views: [request]} | export {options}
+// Out: ready {catalog, storage} | opened {state, decodedBy, failed, added, storage} | cleared | batch {seq, results, state, frames} | exported {bytes, fileName, mime}
 //      | error {where, message} | crashed {message}
 
 // The module and its glue code are fetched with this script's version query, so a deploy never
@@ -34,33 +34,52 @@ async function browserDecode(name, bytes) {
 async function handle(m) {
   switch (m.type) {
     case 'open': {
+      // one or several files: each joins the filmstrip, the first that opens is shown
       doing = 'open';
-      const bytes = new Uint8Array(m.bytes);
-      let state = null;
-      let refused = null;
-      if (!m.browser) {
-        try {
-          state = JSON.parse(editor.open(m.name, bytes));
-        } catch (e) {
-          if (e instanceof WebAssembly.RuntimeError) throw e;
-          refused = e;
+      const added = [];
+      const failed = [];
+      const decodedBy = {};
+      for (const f of m.files) {
+        const bytes = new Uint8Array(f.bytes);
+        let id = null;
+        let refused = null;
+        if (!m.browser) {
+          try {
+            id = editor.add(f.name, bytes);
+            decodedBy[f.name] = 'lightcraft';
+          } catch (e) {
+            if (e instanceof WebAssembly.RuntimeError) throw e;
+            refused = e;
+          }
         }
-      }
-      let decodedBy = 'lightcraft';
-      if (!state) {
-        // a format LightCraft can't decode in the browser (AVIF: its decoder is native-only), or a
-        // file that took the decoder down: the browser's own decoder, handed over losslessly
-        let png;
-        try {
-          png = await browserDecode(m.name, bytes);
-        } catch {
-          throw refused || new Error('this file couldn\'t be opened');
+        if (id == null) {
+          // a format LightCraft can't decode in the browser (AVIF: its decoder is native-only), or a
+          // file that took the decoder down: the browser's own decoder, handed over losslessly
+          try {
+            id = editor.add(f.name, await browserDecode(f.name, bytes));
+            decodedBy[f.name] = 'browser';
+          } catch {
+            failed.push({ name: f.name, message: String(refused?.message ?? refused ?? 'this file couldn\'t be opened') });
+            continue;
+          }
         }
-        state = JSON.parse(editor.open(m.name, png));
-        decodedBy = 'browser';
+        added.push(id);
       }
+      if (!added.length) throw new Error(failed.map((f) => `${f.name}: ${f.message}`).join('; '));
+      editor.run('host.show', JSON.stringify({ id: added[0] }));
       saveChanges();
-      self.postMessage({ type: 'opened', state, decodedBy });
+      self.postMessage({ type: 'opened', state: JSON.parse(editor.state()), decodedBy, failed, added, storage: storage() });
+      return;
+    }
+    case 'clearStorage': {
+      await saving;
+      if (db) {
+        const tx = db.transaction('library', 'readwrite');
+        tx.objectStore('library').clear();
+        await new Promise((ok, fail) => ((tx.oncomplete = ok), (tx.onerror = () => fail(tx.error))));
+        db = null;
+      }
+      self.postMessage({ type: 'cleared' });
       return;
     }
     case 'batch': {
@@ -78,7 +97,7 @@ async function handle(m) {
           failed.push(String(e?.message ?? e));
         }
       }
-      self.postMessage({ type: 'batch', seq: m.seq, results, state, frames, failed }, frames.map((f) => f.pixels.buffer));
+      self.postMessage({ type: 'batch', seq: m.seq, results, state, frames, failed, storage: storage() }, frames.map((f) => f.pixels.buffer));
       return;
     }
     case 'export': {
@@ -117,6 +136,8 @@ async function openStorage() {
   return { d, files: keys.map((k, i) => [String(k), new Uint8Array(values[i])]) };
 }
 
+const storage = () => ({ ...JSON.parse(editor.storage()), note: storageNote });
+
 function saveChanges() {
   if (!db) return;
   const bundle = editor.takeChanges();
@@ -152,7 +173,7 @@ const ready = import(`./pkg/grade_wasm.js${version}`).then(async (wasm) => {
     storageNote = String(e?.message ?? e);
     editor = new wasm.Editor();
   }
-  self.postMessage({ type: 'ready', catalog: JSON.parse(wasm.catalog()), storage: { ...JSON.parse(editor.storage()), note: storageNote } });
+  self.postMessage({ type: 'ready', catalog: JSON.parse(wasm.catalog()), storage: storage() });
 });
 
 // one message at a time, in order (opening a photo may wait for the browser's decoder)

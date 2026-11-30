@@ -9,7 +9,7 @@ const ASPECTS = [
   ['free', 'Free'], ['original', 'Original'], ['1x1', '1 × 1'], ['4x5', '4 × 5 / 8 × 10'], ['8.5x11', '8.5 × 11'], ['5x7', '5 × 7'],
   ['2x3', '2 × 3 / 4 × 6'], ['4x3', '4 × 3'], ['16x9', '16 × 9'], ['16x10', '16 × 10'],
 ];
-const OVERLAYS = [['thirds', 'Thirds'], ['grid', 'Grid'], ['golden', 'Golden Ratio'], ['diagonal', 'Diagonal'], ['none', 'None']];
+export const OVERLAYS = [['thirds', 'Thirds'], ['grid', 'Grid'], ['golden', 'Golden Ratio'], ['diagonal', 'Diagonal'], ['none', 'None']];
 const UPRIGHT = [['off', 'Off'], ['auto', 'Auto'], ['level', 'Level'], ['vertical', 'Vertical'], ['full', 'Full']];
 
 export function structure(state) {
@@ -43,7 +43,7 @@ export function render(app, root) {
   root.append(padded(row(
     dropdown(items, key, (aspect) => app.run('crop.aspect', { aspect }), { label: t('Aspect Ratio'), title: t('Aspect Ratio') }),
     el('span', 'grow'),
-    textButton(t(locked ? 'Locked' : 'Lock'), () => app.run('crop.aspect', { aspect: 'toggle' }), { active: locked }),
+    textButton(t(locked ? 'Locked' : 'Lock'), () => app.run('crop.aspect', { aspect: 'toggle' }), { active: locked, title: app.tip(locked ? 'Locked' : 'Lock', 'lockAspect') }),
   )));
   root.append(padded(row(
     textButton(t('Rotate Left'), () => app.run('photo.rotateLeft')),
@@ -53,7 +53,7 @@ export function render(app, root) {
     textButton(t('Flip H'), () => app.run('photo.flipHorizontal'), { active: !!d.crop?.flip_h }),
     textButton(t('Flip V'), () => app.run('photo.flipVertical'), { active: !!d.crop?.flip_v }),
     textButton(t('Swap Aspect (X)'), () => app.run('crop.rotateAspect')),
-    textButton(t('Reset'), () => app.run('crop.reset')),
+    textButton(t('Reset'), () => app.run('crop.reset'), { title: app.tip('Reset Crop', 'resetCrop') }),
   )));
   // Straighten: the crop angle, the box kept inside the turned photo (`crop.straighten`)
   const straighten = (v) => app.run('crop.straighten', { angle: Math.round(Math.max(-45, Math.min(45, v)) * 100) / 100 }, { slot: 'crop.straighten' });
@@ -61,9 +61,9 @@ export function render(app, root) {
   root.append(padded(row(
     textButton(t('Auto'), () => app.run('crop.autoStraighten')),
     el('span', 'grow'),
-    dropdown(OVERLAYS.map(([k, l]) => [k, t(l)]), ui.cropOverlay, (o) => app.setUi({ cropOverlay: o }), { label: t('Overlay'), title: t('Overlay') }),
+    dropdown(OVERLAYS.map(([k, l]) => [k, t(l)]), ui.cropOverlay, (o) => app.setUi({ cropOverlay: o }), { label: t('Overlay'), title: app.tip('Cycle Crop Overlay', 'cropOverlay') }),
   )));
-  root.append(padded(textButton(t('Done'), () => app.setUi({ panel: 'edit', tool: '' }), { active: true })));
+  root.append(padded(textButton(t('Done'), () => app.setUi({ panel: 'edit', tool: '' }), { active: true, title: app.tip('Done', 'done') })));
   root.append(divider(), panelHeader(app, 'Geometry'));
   root.append(padded(dropdown(UPRIGHT.map(([k, l]) => [k, t(l)]), d.geometry?.upright || 'off', (mode) => app.run('geometry.upright', { mode }).then((r) => r?.note && app.toast(r.note)), { label: t('Perspective Correction'), title: t('Perspective Correction') })));
   if (d.geometry?.upright && d.geometry.upright !== 'off') {

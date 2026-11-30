@@ -31,15 +31,26 @@
           <button id="emptyOpenBtn" class="tb-btn primary big" type="button" data-t="Open a photo" disabled>Open a photo</button>
           <p class="empty-note" data-t="JPEG, PNG, TIFF, WebP, HEIC, AVIF, JPEG XL, PSD and camera raw files. Your photo stays on this device.">JPEG, PNG, TIFF, WebP, HEIC, AVIF, JPEG XL, PSD and camera raw files. Your photo stays on this device.</p>
         </div>
+        <div class="full-bar" id="fullBar" hidden>
+          <button id="fullOriginalBtn" class="tb-btn small" type="button"></button>
+          <span id="fullLayoutDrop" class="tb-drop"></span>
+          <button id="fullExitBtn" class="tb-btn small icon" type="button"></button>
+        </div>
         <div class="busy" id="busy" hidden><span class="spinner" aria-hidden="true"></span><span id="busyText"></span></div>
       </div>
       <div class="bottombar">
         <button id="originalBtn" class="tb-btn small" type="button" disabled>Show Original</button>
-        <select id="layoutSel" class="tb-select" disabled></select>
+        <span id="layoutDrop" class="tb-drop"></span>
+        <span class="grow"></span>
+        <button id="copyBtn" class="tb-btn small pill" type="button" disabled>Copy Edit Settings</button>
+        <button id="copyGearBtn" class="tb-btn small icon" type="button" disabled></button>
         <span class="grow"></span>
         <span class="credit" id="credit"></span>
+        <button id="filmBtn" class="tb-btn small icon" type="button" disabled></button>
+        <button id="fullBtn" class="tb-btn small icon" type="button" disabled></button>
         <button id="zoomBtn" class="tb-btn small" type="button" disabled>Fit</button>
       </div>
+      <div class="filmstrip" id="filmstrip" role="listbox" aria-multiselectable="true" hidden></div>
     </section>
 
     <aside class="panel" id="panel">
@@ -51,11 +62,26 @@
     <nav class="strip" id="strip" aria-label="Tool strip"></nav>
   </main>
 
-  <input type="file" id="fileInput" hidden accept="image/*">
+  <input type="file" id="fileInput" hidden multiple accept="image/*">
+
+  <dialog id="copyDialog" class="dialog">
+    <form method="dialog" id="copyForm">
+      <h2 data-t="Copy Settings…">Copy Settings…</h2>
+      <div class="copy-groups" id="copyGroups"></div>
+      <div class="dialog-actions">
+        <button type="button" class="tb-btn small" id="copyAll" data-t="Check All">Check All</button>
+        <button type="button" class="tb-btn small" id="copyNone" data-t="Check None">Check None</button>
+        <span class="grow"></span>
+        <button value="cancel" class="tb-btn" data-t="Cancel" formnovalidate>Cancel</button>
+        <button value="copy" class="tb-btn primary" id="copyGo" data-t="Copy">Copy</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="exportDialog" class="dialog">
     <form method="dialog" id="exportForm">
-      <h2 data-t="Export">Export</h2>
+      <h2 id="exTitle" data-t="Export">Export</h2>
+      <div id="exFields">
       <label class="field"><span data-t="Format">Format</span>
         <select id="exFormat">
           <option value="jpeg">JPEG</option>
@@ -76,12 +102,14 @@
           <option value="1080">1080 px</option>
         </select>
       </label>
+      </div>
+      <p class="ex-file" id="exFile" hidden></p>
       <div class="dialog-actions" id="exActions">
         <button value="cancel" class="tb-btn" data-t="Cancel" formnovalidate>Cancel</button>
         <button value="go" class="tb-btn primary" id="exGo" data-t="Export">Export</button>
       </div>
       <div class="dialog-actions" id="exDone" hidden>
-        <button type="button" class="tb-btn" id="exShare" data-t="Share">Share</button>
+        <button type="button" class="tb-btn" id="exShare" data-t="Share…">Share…</button>
         <button type="button" class="tb-btn primary" id="exDownload" data-t="Download">Download</button>
       </div>
     </form>

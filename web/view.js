@@ -74,6 +74,8 @@ export class Stage {
       if (key === 'after') {
         const o = this.app.overlayFor();
         if (o) v.overlay = o;
+        // masks live on the photo before lens / perspective corrections: the tools need that warp
+        if (this.app.ui.panel === 'masking') v.warpGrid = true;
       }
       return v;
     });
@@ -173,6 +175,36 @@ export class Stage {
     return { x: r.x + (fx / f.width) * r.w, y: r.y + (fy / f.height) * r.h };
   }
 
+  // Whether `p` is on the edit's pane (within `margin` px of its picture): the tools work there.
+  onAfter(p, margin = 0) {
+    const b = this.boxes().after;
+    const r = this.imageRect('after');
+    if (!b || !r) return false;
+    const inBox = p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h;
+    return inBox && p.x >= r.x - margin && p.x <= r.x + r.w + margin && p.y >= r.y - margin && p.y <= r.y + r.h + margin;
+  }
+
+  // A mask's coordinates: on the photo before the lens / perspective warp (`onPhoto`, every mask
+  // made now) or on the corrected frame (`CanvasMap::for_mask` upstream). The warp comes sampled
+  // with the frame (`warpGrid`), and is interpolated here.
+  warped(onPhoto) {
+    return !!(onPhoto && this.frames.after?.map?.warpGrid);
+  }
+
+  maskNorm(p, onPhoto) {
+    const n = this.toNorm(p);
+    if (!n || !this.warped(onPhoto)) return n;
+    const g = this.frames.after.map.warpGrid;
+    return sampleGrid(g, g.toSource, n);
+  }
+
+  maskScreen(n, onPhoto) {
+    if (!this.warped(onPhoto)) return this.toScreen(n);
+    const g = this.frames.after.map.warpGrid;
+    const t = sampleGrid(g, g.fromSource, n);
+    return t ? this.toScreen(t) : { x: NaN, y: NaN };
+  }
+
   // A long-edge unit on screen: LightCraft sizes brushes, spots, red eyes and radial masks in
   // fractions of the photo's long side (`frame_long_norm` in panels/detail/masks.rs).
   longUnits() {
@@ -231,13 +263,13 @@ export class Stage {
   bind() {
     const o = this.overlay;
     o.addEventListener('pointerdown', (e) => {
-      if (!this.app.state?.photo) return;
+      if (!this.app.state?.photo || e.button === 2) return;
       const p = this.pos(e);
       this.pointers.set(e.pointerId, p);
       o.setPointerCapture(e.pointerId);
       if (this.pointers.size === 2) {
         // a second finger: the tool's gesture gives way to a pinch
-        if (this.gesture?.tool) this.app.tools.cancel(this.gesture);
+        if (this.gesture?.tool) this.app.tools.cancel(this.gesture.tool);
         const [a, b] = [...this.pointers.values()];
         this.gesture = { pinch: true, d: Math.hypot(a.x - b.x, a.y - b.y), zoom: this.zoom, mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
         return;
@@ -305,13 +337,15 @@ export class Stage {
       if (gst?.tool) this.app.tools.cancel(gst.tool);
       this.pointers.delete(e.pointerId);
       this.gesture = null;
+      this.draw();
     });
     o.addEventListener('pointerleave', () => {
       this.hover = null;
+      this.app.tools.hoverPin(this, null);
       this.draw();
     });
     o.addEventListener('dblclick', (e) => {
-      if (!this.app.state?.photo || this.app.tools.wantsDoubleClick()) return;
+      if (!this.app.state?.photo || this.app.tools.doubleClick(this, this.pos(e))) return;
       if (this.zoom > 1) {
         this.zoom = 1;
         this.pan = { x: 0, y: 0 };
@@ -376,6 +410,24 @@ export class Stage {
     this.zoom = 1;
     this.pan = { x: 0, y: 0 };
   }
+}
+
+// Bilinear interpolation in a sampled warp (`warp_grid` in grade-core's upstream.rs); past the
+// grid it carries on from the edge cell. `null` where a sample is missing.
+function sampleGrid(grid, list, p) {
+  const { n, lo, hi } = grid;
+  const step = (hi - lo) / n;
+  const u = (p.x - lo) / step, v = (p.y - lo) / step;
+  const i = Math.min(n - 1, Math.max(0, Math.floor(u))), j = Math.min(n - 1, Math.max(0, Math.floor(v)));
+  const fu = u - i, fv = v - j;
+  const at = (ii, jj) => {
+    const k = (jj * (n + 1) + ii) * 2;
+    return [list[k], list[k + 1]];
+  };
+  const q = [at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)];
+  if (q.some(([x, y]) => x == null || y == null)) return null;
+  const w = [(1 - fu) * (1 - fv), fu * (1 - fv), (1 - fu) * fv, fu * fv];
+  return { x: q.reduce((s, c, k) => s + c[0] * w[k], 0), y: q.reduce((s, c, k) => s + c[1] * w[k], 0) };
 }
 
 function invert(m) {

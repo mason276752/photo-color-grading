@@ -14,6 +14,7 @@ lightcraft-develop = { workspace = true }
 lightcraft-raster = { workspace = true }
 lightcraft-codecs = { workspace = true }
 lightcraft-preview = { workspace = true }
+lightcraft-geom = { workspace = true }
 miniz_oxide = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

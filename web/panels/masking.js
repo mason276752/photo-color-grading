@@ -63,7 +63,9 @@ export function render(app, root) {
     b.dataset.kind = kind;
     b.innerHTML = svg(icon, 20);
     b.append(el('span', null, t(label)));
-    b.addEventListener('click', () => create(app, kind));
+    b.addEventListener('click', () => createMask(app, kind));
+    const sc = { brush: 'brush', linear: 'linear', radial: 'radial' }[kind];
+    if (sc) b.title = app.tip(label, sc);
     tiles.append(b);
   }
   root.append(tiles);
@@ -107,19 +109,19 @@ export function render(app, root) {
   // the selected mask's actions
   const kinds = KINDS.map(([k, l]) => [k, t(l)]);
   root.append(padded(row(
-    dropdown([['', `${t('Add')} …`, true], ...kinds], '', (kind) => kind && addComponent(app, active.id, 'add', kind), { title: t('Add') }),
-    dropdown([['', `${t('Subtract')} …`, true], ...kinds], '', (kind) => kind && addComponent(app, active.id, 'subtract', kind), { title: t('Subtract') }),
+    dropdown(kinds, null, (kind) => addComponent(app, active.id, 'add', kind), { title: t('Add'), placeholder: `${t('Add')} …` }),
+    dropdown(kinds, null, (kind) => addComponent(app, active.id, 'subtract', kind), { title: t('Subtract'), placeholder: `${t('Subtract')} …` }),
   )));
   root.append(padded(row(
     textButton(t('Invert'), () => app.run('mask.invert', { id: active.id }), { active: !!active.invert }),
     textButton(t('Duplicate'), () => app.run('mask.duplicate', { id: active.id })),
     el('span', 'grow'),
-    textButton(t('Delete'), () => app.run('mask.delete', { id: active.id })),
+    textButton(t('Delete'), () => app.run('mask.delete', { id: active.id }), { title: app.tip('Delete', 'deleteMask') }),
   )));
   root.append(padded(row(
-    checkbox(t('Show Overlay'), ui.maskOverlay, (on) => app.setUi({ maskOverlay: on }, { render: true })),
+    checkbox(t('Show Overlay'), ui.maskOverlayOn, (on) => app.setUi({ maskOverlayOn: on }, { render: true }), { title: app.tip('Show Overlay', 'maskOverlay') }),
     el('span', 'grow'),
-    dropdown(app.catalog.maskViews.map((v) => [v, t(VIEW_LABELS[v] || v)]), ui.maskView, (v) => app.setUi({ maskView: v, maskOverlay: true }, { render: true }), { title: t('Overlay') }),
+    dropdown(app.catalog.maskViews.map((v) => [v, t(VIEW_LABELS[v] || v)]), ui.maskView, (v) => app.setUi({ maskView: v, maskOverlayOn: true }, { render: true }), { title: t('Overlay') }),
   )));
 
   // per-component settings
@@ -137,10 +139,15 @@ export function render(app, root) {
         textButton(t(ui.tool === 'brush' ? 'Painting' : 'Paint'), () => app.setUi({ tool: ui.tool === 'brush' ? '' : 'brush' }), { active: ui.tool === 'brush' }),
         segmented([['add', t('Add')], ['erase', t('Erase')]], ui.brush.erase ? 'erase' : 'add', (k) => app.setUi({ brush: { ...ui.brush, erase: k === 'erase' }, tool: 'brush' })),
       )));
+      root.append(padded(row(
+        checkbox(t('Auto Mask'), !!ui.brush.autoMask, (on) => app.setUi({ brush: { ...app.ui.brush, autoMask: on } }), { title: t('Paint only areas like the one under the brush') }),
+        checkbox(t('Pen Pressure'), ui.brush.pressure !== false, (on) => app.setUi({ brush: { ...app.ui.brush, pressure: on } }), { title: t("A pen's pressure sets the size and flow of the brush") }),
+      )));
+      // (`brush_settings` in masking.rs: the size shows as 400 × its fraction of the long edge)
       const b = [
-        [{ id: 'ui.brushSize', label: 'Size', min: 2, max: 500, default: 50, step: 1, decimals: 0 }, 'size', 1000],
+        [{ id: 'ui.brushSize', label: 'Size', min: 1, max: 100, default: 16, step: 1, decimals: 0 }, 'size', 400],
         [{ id: 'ui.brushFeather', label: 'Feather', min: 0, max: 100, default: 50, step: 1, decimals: 0 }, 'feather', 1],
-        [{ id: 'ui.brushFlow', label: 'Flow', min: 1, max: 100, default: 100, step: 1, decimals: 0 }, 'flow', 1],
+        [{ id: 'ui.brushFlow', label: 'Flow', min: 1, max: 100, default: 60, step: 1, decimals: 0 }, 'flow', 1],
       ];
       for (const [spec, key, scale] of b) {
         root.append(plainSlider(app, spec, { get: () => app.ui.brush[key] * scale, on: (_, v) => (app.ui.brush[key] = v / scale) }));
@@ -203,13 +210,13 @@ function currentShape(app, id, i) {
   return (app.state.settings.masks || []).find((m) => m.id === id)?.components?.[i]?.shape || {};
 }
 
-function create(app, kind) {
+// The Create New Mask tiles (masking.rs): a gradient is added where LightCraft puts it, to drag
+// into place by its handles; the brush and the colour picker start at once.
+export function createMask(app, kind) {
   app.run('mask.add', { kind }).then(() => {
-    if (kind === 'brush') app.setUi({ tool: 'brush' });
-    else if (kind === 'linear' || kind === 'radial') {
-      app.setUi({ tool: kind });
-      app.toast(app.t(kind === 'linear' ? 'Drag on the photo to draw the gradient' : 'Drag on the photo from the centre outwards'));
-    } else if (kind === 'colorRange') {
+    if (kind === 'brush') app.setUi({ tool: 'brush', brush: { ...app.ui.brush, erase: false } });
+    else if (kind === 'linear' || kind === 'radial') app.setUi({ tool: kind });
+    else if (kind === 'colorRange') {
       app.setUi({ tool: 'colorRange' });
       app.toast(app.t('Click the photo to pick a colour · ⇧-click adds more'));
     } else app.setUi({ tool: '' });
@@ -218,7 +225,8 @@ function create(app, kind) {
 
 function addComponent(app, id, op, kind) {
   app.run('mask.addComponent', { id, op, kind }).then(() => {
-    if (kind === 'brush') app.setUi({ tool: 'brush' });
+    // painting into the new component adds to it (its op does the subtracting)
+    if (kind === 'brush') app.setUi({ tool: 'brush', brush: { ...app.ui.brush, erase: false } });
     else if (kind === 'colorRange') app.setUi({ tool: 'colorRange' });
   });
 }

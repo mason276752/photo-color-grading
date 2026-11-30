@@ -39,11 +39,16 @@ export class Engine {
   message(m) {
     switch (m.type) {
       case 'ready':
+        this.storage = m.storage;
         this.readyResolve(m.catalog);
         return;
       case 'opened':
         this.inFlight = false;
-        this.settle('open', { state: m.state, decodedBy: m.decodedBy });
+        this.storage = m.storage;
+        this.settle('open', m);
+        return;
+      case 'cleared':
+        this.settle('clear', true);
         return;
       case 'batch': {
         this.inFlight = false;
@@ -56,9 +61,11 @@ export class Engine {
             c.reject?.(r.error);
           } else c.resolve?.(r?.ok);
         });
+        this.storage = m.storage;
         this.onState(m.state);
         if (m.frames.length) this.onFrames(m.frames);
         for (const f of m.failed || []) this.onError(f);
+        if (this.more?.()) this.dirty = true;
         this.flush();
         return;
       }
@@ -69,6 +76,7 @@ export class Engine {
         this.inFlight = false;
         if (m.where === 'init') this.readyReject(new Error(m.message));
         else if (m.where === 'open' || m.where === 'export') this.fail(m.where, m.message);
+        else if (m.where === 'clearStorage') this.fail('clear', m.message);
         else this.onError(m.message);
         this.flush();
         return;
@@ -94,15 +102,34 @@ export class Engine {
     w?.reject(new Error(message));
   }
 
-  // Open a photo; resolves with {state, decodedBy}. `browser`: decode with the browser's decoder
-  // straight away (after LightCraft's took the worker down on this file).
-  open(name, bytes, { browser = false } = {}) {
-    this.pending = [];
-    this.interacting = 0;
+  // Open photos: `files` is [{name, bytes}]; resolves with {state, decodedBy, failed, added}.
+  // `browser`: decode with the browser's decoder straight away (after LightCraft's took the worker
+  // down on these files).
+  open(files, { browser = false } = {}) {
     return new Promise((resolve, reject) => {
-      this.waiting.set('open', { resolve, reject });
-      this.worker.postMessage({ type: 'open', name, bytes, browser }, [bytes]);
+      this.whenIdle(() => {
+        this.waiting.set('open', { resolve, reject });
+        this.worker.postMessage({ type: 'open', files, browser }, files.map((f) => f.bytes));
+      });
     });
+  }
+
+  // Delete the library stored in this browser.
+  clearStorage() {
+    return new Promise((resolve, reject) => {
+      this.whenIdle(() => {
+        this.waiting.set('clear', { resolve, reject });
+        this.worker.postMessage({ type: 'clearStorage' });
+      });
+    });
+  }
+
+  // Run `fn` once the edits waiting have been sent and nothing is in flight (opening photos must
+  // come after the edits made before it).
+  whenIdle(fn) {
+    if (!this.inFlight && !this.pending.length) return fn();
+    this.flush();
+    setTimeout(() => this.whenIdle(fn), 30);
   }
 
   export(options) {
@@ -157,7 +184,7 @@ export class Engine {
   }
 
   flush() {
-    if (this.inFlight || this.waiting.has('open') || this.waiting.has('export')) return;
+    if (this.inFlight || this.waiting.has('open') || this.waiting.has('export') || this.waiting.has('clear')) return;
     if (!this.pending.length && !this.dirty) return;
     const commands = this.pending;
     this.pending = [];
