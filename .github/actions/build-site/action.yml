@@ -1,0 +1,51 @@
+name: Build and test the site
+description: >-
+  Native tests of the editor against the checked-out LightCraft, the WebAssembly build into dist/,
+  and the browser test of the built site.
+
+runs:
+  using: composite
+  steps:
+    - uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: wasm32-unknown-unknown
+
+    - uses: Swatinem/rust-cache@v2
+      with:
+        cache-on-failure: true
+
+    - name: Find the wasm-bindgen version
+      id: wasm-bindgen
+      shell: bash
+      run: echo "version=$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/version = |"/, ""); print; exit}' Cargo.lock)" >> "$GITHUB_OUTPUT"
+
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+
+    - name: Native tests
+      shell: bash
+      run: cargo test -p grade-core --locked
+
+    - name: Build the site
+      shell: bash
+      run: scripts/build-web.sh
+
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+
+    - name: Browser test
+      shell: bash
+      run: |
+        npm ci --no-audit --no-fund
+        npm run test:e2e
+
+    - name: Keep the browser test's screenshots
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: screenshots-${{ github.run_id }}-${{ github.job }}
+        path: tests/e2e/out/
+        if-no-files-found: ignore

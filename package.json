@@ -1,0 +1,14 @@
+{
+  "name": "photo-color-grading",
+  "private": true,
+  "type": "module",
+  "description": "Browser tests for the static site in dist/ (the site itself needs no Node at run time).",
+  "scripts": {
+    "serve": "node tests/e2e/serve.mjs dist 8080",
+    "test:e2e": "node tests/e2e/smoke.mjs",
+    "test:formats": "node tests/e2e/formats.mjs"
+  },
+  "devDependencies": {
+    "playwright-core": "1.65.1"
+  }
+}

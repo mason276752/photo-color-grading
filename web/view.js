@@ -1,0 +1,387 @@
+// The photo on screen: one pane, or two for Before / After (side by side, top / bottom, or one
+// picture split by a line), zoom and pan, and the overlay canvas the tools draw on and take the
+// pointer from. Renders come from the worker sized to their pane (× zoom × device pixels), each
+// with the affine that maps its pixels to LightCraft's normalized photo coordinates.
+
+import { el } from './widgets.js';
+
+const MAX_SIDE = 4096;
+
+export class Stage {
+  constructor(app, root) {
+    this.app = app;
+    this.root = root;
+    this.frames = {};
+    this.zoom = 1;
+    this.pan = { x: 0, y: 0 };
+    this.split = 0.5;
+    this.panes = {};
+    for (const key of ['before', 'after']) {
+      const pane = el('div', `pane pane-${key}`);
+      const canvas = el('canvas');
+      const label = el('span', 'pane-label');
+      pane.append(canvas, label);
+      this.panes[key] = { pane, canvas, label };
+      root.append(pane);
+    }
+    this.overlay = el('canvas', 'overlay');
+    root.append(this.overlay);
+    this.pointers = new Map();
+    this.bind();
+    new ResizeObserver(() => this.resized()).observe(root);
+  }
+
+  dpr() {
+    return Math.min(window.devicePixelRatio || 1, 3);
+  }
+
+  // ---------------------------------------------------------------- layout
+
+  // What is on screen: `single` (the edit), `original` (Show Original, `\`), or a Before / After layout.
+  mode() {
+    const ui = this.app.ui;
+    if (ui.showOriginal) return 'original';
+    if (ui.panel === 'crop') return 'single';
+    return ui.beforeAfter || 'single';
+  }
+
+  // Pane boxes in stage pixels: {after, before?}.
+  boxes() {
+    const r = this.root.getBoundingClientRect();
+    const W = r.width, H = r.height, gap = 4;
+    const full = { x: 0, y: 0, w: W, h: H };
+    switch (this.mode()) {
+      case 'sideBySide': return { before: { x: 0, y: 0, w: (W - gap) / 2, h: H }, after: { x: (W + gap) / 2, y: 0, w: (W - gap) / 2, h: H } };
+      case 'topBottom': return { before: { x: 0, y: 0, w: W, h: (H - gap) / 2 }, after: { x: 0, y: (H + gap) / 2, w: W, h: (H - gap) / 2 } };
+      case 'split':
+      case 'splitTopBottom': return { before: full, after: full };
+      case 'original': return { before: full };
+      default: return { after: full };
+    }
+  }
+
+  // The render requests for the panes on screen.
+  views() {
+    if (!this.app.state?.photo) return [];
+    const dpr = this.dpr();
+    const boxes = this.boxes();
+    const applyCrop = this.app.ui.panel !== 'crop';
+    return Object.entries(boxes).map(([key, b]) => {
+      const k = Math.min(this.zoom, 8);
+      const w = Math.max(16, Math.min(MAX_SIDE, Math.round(b.w * dpr * k)));
+      const h = Math.max(16, Math.min(MAX_SIDE, Math.round(b.h * dpr * k)));
+      const v = { key, w, h, before: key === 'before', applyCrop };
+      if (key === 'after') {
+        const o = this.app.overlayFor();
+        if (o) v.overlay = o;
+      }
+      return v;
+    });
+  }
+
+  // Where frame `key` is drawn, in stage pixels.
+  imageRect(key) {
+    const f = this.frames[key];
+    const b = this.boxes()[key];
+    if (!f || !b) return null;
+    const aspect = f.width / f.height;
+    let w = b.w, h = b.w / aspect;
+    if (h > b.h) {
+      h = b.h;
+      w = b.h * aspect;
+    }
+    w *= this.zoom;
+    h *= this.zoom;
+    return { x: b.x + (b.w - w) / 2 + this.pan.x, y: b.y + (b.h - h) / 2 + this.pan.y, w, h };
+  }
+
+  resized() {
+    const r = this.root.getBoundingClientRect();
+    const dpr = this.dpr();
+    this.overlay.width = Math.round(r.width * dpr);
+    this.overlay.height = Math.round(r.height * dpr);
+    this.place();
+    clearTimeout(this.resizeTimer);
+    this.resizeTimer = setTimeout(() => this.app.engine.invalidate(), 120);
+  }
+
+  relayout() {
+    this.place();
+    this.app.engine.invalidate();
+  }
+
+  // ---------------------------------------------------------------- frames
+
+  onFrames(frames) {
+    for (const f of frames) {
+      const img = new ImageData(new Uint8ClampedArray(f.pixels.buffer, f.pixels.byteOffset, f.pixels.length), f.width, f.height);
+      this.frames[f.key] = { width: f.width, height: f.height, map: f.map, inv: invert(f.map.outToNorm) };
+      const c = this.panes[f.key].canvas;
+      if (c.width !== f.width || c.height !== f.height) {
+        c.width = f.width;
+        c.height = f.height;
+      }
+      c.getContext('2d').putImageData(img, 0, 0);
+      if (f.key === 'after') this.app.histogram(img);
+    }
+    this.place();
+  }
+
+  place() {
+    const mode = this.mode();
+    const boxes = this.boxes();
+    for (const [key, p] of Object.entries(this.panes)) {
+      const b = boxes[key];
+      const r = this.imageRect(key);
+      p.pane.hidden = !b;
+      if (!b) continue;
+      Object.assign(p.pane.style, { left: `${b.x}px`, top: `${b.y}px`, width: `${b.w}px`, height: `${b.h}px` });
+      p.canvas.hidden = !r;
+      if (r) Object.assign(p.canvas.style, { left: `${r.x - b.x}px`, top: `${r.y - b.y}px`, width: `${r.w}px`, height: `${r.h}px` });
+      p.pane.style.clipPath = '';
+      if (key === 'before' && mode === 'split') p.pane.style.clipPath = `inset(0 ${(1 - this.split) * 100}% 0 0)`;
+      if (key === 'before' && mode === 'splitTopBottom') p.pane.style.clipPath = `inset(0 0 ${(1 - this.split) * 100}% 0)`;
+      const twoViews = mode !== 'single' && mode !== 'original';
+      p.label.hidden = !(twoViews || mode === 'original');
+      p.label.textContent = this.app.t(key === 'before' ? 'Before' : 'After');
+    }
+    this.root.classList.toggle('zoomed', this.zoom > 1);
+    this.draw();
+  }
+
+  // ---------------------------------------------------------------- coordinates
+
+  // Stage pixels → normalized photo coordinates (through the edit's frame).
+  toNorm(p, key = 'after') {
+    const f = this.frames[key];
+    const r = this.imageRect(key);
+    if (!f || !r) return null;
+    const fx = ((p.x - r.x) / r.w) * f.width;
+    const fy = ((p.y - r.y) / r.h) * f.height;
+    const [a, b, c, d, e, g] = f.map.outToNorm;
+    return { x: a * fx + c * fy + e, y: b * fx + d * fy + g };
+  }
+
+  // Normalized photo coordinates → stage pixels.
+  toScreen(n, key = 'after') {
+    const f = this.frames[key];
+    const r = this.imageRect(key);
+    if (!f || !r || !f.inv) return { x: NaN, y: NaN };
+    const [a, b, c, d, e, g] = f.inv;
+    const fx = a * n.x + c * n.y + e;
+    const fy = b * n.x + d * n.y + g;
+    return { x: r.x + (fx / f.width) * r.w, y: r.y + (fy / f.height) * r.h };
+  }
+
+  // A long-edge unit on screen: LightCraft sizes brushes, spots, red eyes and radial masks in
+  // fractions of the photo's long side (`frame_long_norm` in panels/detail/masks.rs).
+  longUnits() {
+    const o = this.toScreen({ x: 0, y: 0 });
+    const xu = Math.hypot(this.toScreen({ x: 1, y: 0 }).x - o.x, this.toScreen({ x: 1, y: 0 }).y - o.y);
+    const yu = Math.hypot(this.toScreen({ x: 0, y: 1 }).x - o.x, this.toScreen({ x: 0, y: 1 }).y - o.y);
+    const L = Math.max(xu, yu) || 1;
+    return { L, lx: L / (xu || 1), ly: L / (yu || 1) };
+  }
+
+  frame(key = 'after') {
+    return this.frames[key];
+  }
+
+  // ---------------------------------------------------------------- overlay
+
+  draw() {
+    const g = this.overlay.getContext('2d');
+    const dpr = this.dpr();
+    g.setTransform(dpr, 0, 0, dpr, 0, 0);
+    g.clearRect(0, 0, this.overlay.width, this.overlay.height);
+    const mode = this.mode();
+    if (mode === 'split' || mode === 'splitTopBottom') {
+      const b = this.boxes().after;
+      g.strokeStyle = 'rgba(255,255,255,.9)';
+      g.lineWidth = 1.5;
+      g.beginPath();
+      if (mode === 'split') {
+        const x = b.x + b.w * this.split;
+        g.moveTo(x, b.y);
+        g.lineTo(x, b.y + b.h);
+      } else {
+        const y = b.y + b.h * this.split;
+        g.moveTo(b.x, y);
+        g.lineTo(b.x + b.w, y);
+      }
+      g.stroke();
+    }
+    if (mode !== 'original' && this.frames.after) this.app.tools.draw(g, this);
+  }
+
+  // ---------------------------------------------------------------- input
+
+  pos(e) {
+    const r = this.root.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+
+  nearSplit(p) {
+    const mode = this.mode();
+    if (mode !== 'split' && mode !== 'splitTopBottom') return false;
+    const b = this.boxes().after;
+    return mode === 'split' ? Math.abs(p.x - (b.x + b.w * this.split)) < 10 : Math.abs(p.y - (b.y + b.h * this.split)) < 10;
+  }
+
+  bind() {
+    const o = this.overlay;
+    o.addEventListener('pointerdown', (e) => {
+      if (!this.app.state?.photo) return;
+      const p = this.pos(e);
+      this.pointers.set(e.pointerId, p);
+      o.setPointerCapture(e.pointerId);
+      if (this.pointers.size === 2) {
+        // a second finger: the tool's gesture gives way to a pinch
+        if (this.gesture?.tool) this.app.tools.cancel(this.gesture);
+        const [a, b] = [...this.pointers.values()];
+        this.gesture = { pinch: true, d: Math.hypot(a.x - b.x, a.y - b.y), zoom: this.zoom, mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+        return;
+      }
+      if (this.nearSplit(p)) {
+        this.gesture = { split: true };
+        return;
+      }
+      const panKey = e.button === 1 || this.app.keys.space;
+      const tool = !panKey && this.mode() !== 'original' ? this.app.tools.down(this, p, e) : null;
+      this.gesture = tool ? { tool } : { pan: true, last: p, start: p, moved: false };
+      e.preventDefault();
+    });
+    o.addEventListener('pointermove', (e) => {
+      const p = this.pos(e);
+      if (this.pointers.has(e.pointerId)) this.pointers.set(e.pointerId, p);
+      const gst = this.gesture;
+      if (!gst) {
+        this.hover = p;
+        o.style.cursor = this.nearSplit(p) ? (this.mode() === 'split' ? 'ew-resize' : 'ns-resize') : this.app.tools.cursor(this, p) || (this.zoom > 1 ? 'grab' : 'default');
+        this.draw();
+        return;
+      }
+      if (gst.pinch && this.pointers.size === 2) {
+        const [a, b] = [...this.pointers.values()];
+        const d = Math.hypot(a.x - b.x, a.y - b.y);
+        this.zoomAt(gst.mid, (gst.zoom * d) / gst.d / this.zoom);
+      } else if (gst.split) {
+        const b = this.boxes().after;
+        this.split = this.mode() === 'split' ? Math.min(1, Math.max(0, (p.x - b.x) / b.w)) : Math.min(1, Math.max(0, (p.y - b.y) / b.h));
+        this.place();
+      } else if (gst.pan) {
+        if (Math.hypot(p.x - gst.start.x, p.y - gst.start.y) > 3) gst.moved = true;
+        if (this.zoom > 1) {
+          this.pan.x += p.x - gst.last.x;
+          this.pan.y += p.y - gst.last.y;
+          gst.last = p;
+          this.place();
+        }
+      } else if (gst.tool) {
+        this.hover = p;
+        this.app.tools.move(gst.tool, this, p, e);
+        this.draw();
+      }
+    });
+    const up = (e) => {
+      this.pointers.delete(e.pointerId);
+      const gst = this.gesture;
+      if (!gst) return;
+      if (gst.pinch) {
+        if (this.pointers.size === 0) {
+          this.gesture = null;
+          this.settleZoom();
+        }
+        return;
+      }
+      this.gesture = null;
+      if (gst.tool) this.app.tools.up(gst.tool, this, this.pos(e), e);
+      else if (gst.pan && gst.moved && this.zoom > 1) this.settleZoom();
+      this.draw();
+    };
+    o.addEventListener('pointerup', up);
+    o.addEventListener('pointercancel', (e) => {
+      const gst = this.gesture;
+      if (gst?.tool) this.app.tools.cancel(gst.tool);
+      this.pointers.delete(e.pointerId);
+      this.gesture = null;
+    });
+    o.addEventListener('pointerleave', () => {
+      this.hover = null;
+      this.draw();
+    });
+    o.addEventListener('dblclick', (e) => {
+      if (!this.app.state?.photo || this.app.tools.wantsDoubleClick()) return;
+      if (this.zoom > 1) {
+        this.zoom = 1;
+        this.pan = { x: 0, y: 0 };
+        this.place();
+        this.settleZoom();
+      } else this.zoomAt(this.pos(e), 3);
+    });
+    o.addEventListener('wheel', (e) => {
+      if (!this.app.state?.photo) return;
+      e.preventDefault();
+      // as in LightCraft: a pinch (ctrl + wheel) or modifier-scroll zooms, a mouse wheel's notches
+      // zoom, a trackpad's two-finger scroll pans
+      const notch = e.deltaMode === 1 || (e.deltaX === 0 && Number.isInteger(e.deltaY) && Math.abs(e.deltaY) >= 50);
+      if (e.ctrlKey || e.metaKey || notch) {
+        this.zoomAt(this.pos(e), Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0025)));
+      } else if (this.zoom > 1) {
+        this.pan.x -= e.deltaX;
+        this.pan.y -= e.deltaY;
+        this.clampPan();
+        this.place();
+        this.settleZoom();
+      }
+    }, { passive: false });
+  }
+
+  zoomAt(p, factor) {
+    const before = this.zoom;
+    const z = Math.min(8, Math.max(1, before * factor));
+    const k = z / before;
+    const b = this.boxes().after || this.boxes().before;
+    const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+    this.pan.x = (this.pan.x - (p.x - cx)) * k + (p.x - cx);
+    this.pan.y = (this.pan.y - (p.y - cy)) * k + (p.y - cy);
+    this.zoom = z;
+    if (z === 1) this.pan = { x: 0, y: 0 };
+    this.clampPan();
+    this.place();
+    this.settleZoom();
+  }
+
+  setZoom(z) {
+    const b = this.boxes().after || this.boxes().before;
+    this.zoomAt({ x: b.x + b.w / 2, y: b.y + b.h / 2 }, z / this.zoom);
+  }
+
+  clampPan() {
+    const b = this.boxes().after || this.boxes().before;
+    const r = this.imageRect(this.frames.after ? 'after' : 'before');
+    if (!b || !r) return;
+    const mx = Math.max(0, (r.w - b.w) / 2), my = Math.max(0, (r.h - b.h) / 2);
+    this.pan.x = Math.min(mx, Math.max(-mx, this.pan.x));
+    this.pan.y = Math.min(my, Math.max(-my, this.pan.y));
+  }
+
+  // Render again at the new size once zooming stops.
+  settleZoom() {
+    clearTimeout(this.zoomTimer);
+    this.zoomTimer = setTimeout(() => this.app.engine.invalidate(), 180);
+  }
+
+  resetZoom() {
+    this.zoom = 1;
+    this.pan = { x: 0, y: 0 };
+  }
+}
+
+function invert(m) {
+  if (!m) return null;
+  const [a, b, c, d, e, f] = m;
+  const det = a * d - b * c;
+  if (!det) return null;
+  return [d / det, -b / det, -c / det, a / det, (c * f - d * e) / det, (b * e - a * f) / det];
+}

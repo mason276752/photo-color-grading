@@ -1,0 +1,436 @@
+//! The one module that calls LightCraft.
+//!
+//! Everything else in this project (the rest of this crate, the wasm wrapper, the web page) talks
+//! to the functions here. When LightCraft changes an API, this file is the only one that has to
+//! follow. To keep that rare it leans on LightCraft's most stable surfaces:
+//!
+//! - **the engine's commands** (`Session::execute(id, json)`): every edit the desktop app makes,
+//!   from `develop.set` to `mask.brushStroke`, `spot.add`, `crop.drag` or `history.restore`, is a
+//!   command with a stable id and JSON parameters. They are LightCraft's automation interface
+//!   (the control channel and the MCP server use them), documented in its `docs/control-protocol.md`
+//!   and `docs/mcp.md`. The page sends them through unchanged, so the tools behave exactly as in
+//!   LightCraft and new parameters need no change here;
+//! - **the control registry** (`lightcraft_develop::controls`): slider ids, ranges, defaults and
+//!   track colours, from which the page builds its sliders;
+//! - **the develop settings as JSON**: the format LightCraft stores in catalogs and sidecars;
+//! - a few session entry points: rendering a photo's view, the render frame's coordinate mapping
+//!   (for drawing tools over the photo) and exporting to bytes.
+//!
+//! A few rules live only in LightCraft's egui UI. They are mirrored here or in the page, and each
+//! names the upstream file it follows; `scripts/upstream-watch.txt` lists those files and the
+//! update workflow reports when one of them changes.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use lightcraft_engine::Session;
+use lightcraft_engine::catalog::PhotoId;
+use lightcraft_engine::develop::controls;
+use lightcraft_engine::pipeline::geometry::Frame;
+use lightcraft_engine::pipeline::{MaskView, Overlay, StageCache};
+use serde_json::{Map, Value, json};
+
+use crate::storage::Files;
+
+/// Photo bytes by the path the session knows them under.
+pub type Originals = Arc<Mutex<HashMap<String, Arc<Vec<u8>>>>>;
+
+/// A view's intermediate render results, kept between renders.
+pub type StageCacheHandle = Arc<StageCache>;
+
+/// The upstream version this build was made against (every LightCraft crate shares it).
+pub fn lightcraft_version() -> &'static str {
+    lightcraft_engine::catalog::APP_VERSION
+}
+
+fn bytes_of(originals: &Originals, path: &str) -> Result<Arc<Vec<u8>>, String> {
+    originals.lock().ok().and_then(|m| m.get(path).cloned()).ok_or_else(|| format!("{path}: the photo isn't open"))
+}
+
+/// An in-memory session whose files are read from `originals` (no file system: the browser has
+/// none). Mirrors `Originals::install` in `apps/lightcraft-web/src/store.rs`.
+pub fn new_session(originals: &Originals) -> Session {
+    let mut s = Session::new();
+    let o = originals.clone();
+    s.media.file_loader = Some(Arc::new(move |path: &str, max_edge: usize, with: lightcraft_engine::media::RawDecode<'_>| {
+        let bytes = bytes_of(&o, path)?;
+        // Remove Hot Pixels (on by default for raws) times itself with `std::time::Instant` in
+        // `crates/engine/src/files/load.rs`, which panics in the browser's wasm: the mosaic pass is
+        // skipped there, natively it runs as upstream does.
+        let outliers = with.outliers && !cfg!(target_arch = "wasm32");
+        lightcraft_engine::files::load_bytes_decoded(&bytes, max_edge, lightcraft_engine::media::RawDecode { dcp: None, outliers })
+    }));
+    let o = originals.clone();
+    s.media.file_probe = Some(Arc::new(move |path: &str| lightcraft_engine::files::probe_bytes(path, &bytes_of(&o, path)?)));
+    let o = originals.clone();
+    s.media.preview_loader =
+        Some(Arc::new(move |path: &str, max_edge: usize| lightcraft_engine::files::embedded_preview_srgb(&bytes_of(&o, path).ok()?, max_edge)));
+    // previews are large (≤ 2560 px, f32): keep few in a 32-bit address space (as the web app does)
+    s.media.preview_capacity = 2;
+    s
+}
+
+// ---------------------------------------------------------------------------------------------
+// The library: photos, their history and versions, kept in the browser
+
+/// LightCraft's library store over [`Files`] (as the web build's `FilesStore` in
+/// `apps/lightcraft-web/src/files.rs`): the journal's files in memory, persisted by the page.
+struct BrowserStore(Files);
+
+impl lightcraft_engine::catalog::store::Store for BrowserStore {
+    fn read(&mut self, name: &str) -> std::io::Result<Option<Vec<u8>>> {
+        self.0.read(name)
+    }
+    fn write_atomic(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
+        self.0.write(name, data)
+    }
+    fn append(&mut self, name: &str, data: &[u8]) -> std::io::Result<()> {
+        self.0.append(name, data)
+    }
+    fn truncate(&mut self, name: &str, len: u64) -> std::io::Result<()> {
+        self.0.truncate(name, len)
+    }
+    fn remove(&mut self, name: &str) -> std::io::Result<()> {
+        self.0.remove(name)
+    }
+    /// The browser always runs the newest build, and its storage is small.
+    fn keeps_replaced_formats(&self) -> bool {
+        false
+    }
+    fn describe(&self) -> String {
+        "browser storage".into()
+    }
+}
+
+/// Open the library kept in `files` (a new one when they are empty): every photo opened before,
+/// with its edit, history and versions. Returns how many photos it holds.
+pub fn open_library(s: &mut Session, files: &Files) -> Result<usize, String> {
+    let stores = lightcraft_engine::library::LibraryStores {
+        dir: "browser:library".into(),
+        catalog: Box::new(BrowserStore(files.clone())),
+        files: Box::new(BrowserStore(files.clone())),
+        on_disk: false,
+    };
+    s.open_library_in(stores, false).map_err(|e| e.to_string())?;
+    Ok(s.catalog.len())
+}
+
+/// The content hash LightCraft gives a file at import (`probe_bytes`): the same file opened again
+/// is the same photo.
+pub fn content_hash(bytes: &[u8]) -> String {
+    lightcraft_preview::hash_bytes(bytes).to_string()
+}
+
+/// The photo already in the library for content `hash`, and the path its file is known by.
+pub fn photo_with_content(s: &Session, hash: &str) -> Option<(PhotoId, String)> {
+    s.catalog.photos().find_map(|p| match &p.source {
+        lightcraft_engine::catalog::Source::File { path } if p.content_hash.as_deref() == Some(hash) => Some((p.id, path.clone())),
+        _ => None,
+    })
+}
+
+/// Make `id` the photo being edited: selected, the decoded pictures of the others let go, and an
+/// undo stack of its own (its history steps stay; Undo never reaches into another photo).
+pub fn focus(s: &mut Session, id: PhotoId) -> Result<(), String> {
+    execute(s, "library.select", &json!({"ids": [id.0]}))?;
+    let others: Vec<PhotoId> = s.catalog.photos().map(|p| p.id).filter(|p| *p != id).collect();
+    for other in others {
+        s.media.forget(other);
+    }
+    s.undo.clear();
+    s.redo.clear();
+    Ok(())
+}
+
+/// How many photos the library holds.
+pub fn photo_count(s: &Session) -> usize {
+    s.catalog.len()
+}
+
+/// Run an engine command.
+pub fn execute(s: &mut Session, id: &str, params: &Value) -> Result<Value, String> {
+    s.execute(id, params).map_err(|e| e.to_string())
+}
+
+/// Import the file at `path` (already in the originals) and make it the active photo.
+pub fn import(s: &mut Session, path: &str) -> Result<PhotoId, String> {
+    let report = execute(s, "library.import", &json!({"paths": [path]}))?;
+    let id = s
+        .catalog
+        .photos()
+        .find(|p| matches!(&p.source, lightcraft_engine::catalog::Source::File { path: q } if q == path))
+        .map(|p| p.id)
+        .ok_or_else(|| {
+            let why = report.get("failed").or_else(|| report.get("errors")).map(Value::to_string).unwrap_or_default();
+            format!("this file couldn't be opened {why}").trim().to_string()
+        })?;
+    // the import itself is not an edit: Undo must never take the photo away again
+    focus(s, id)?;
+    Ok(id)
+}
+
+// ---------------------------------------------------------------------------------------------
+// State the page shows
+
+/// The camera a photo was taken with, as `photo.inspect` reports it (read once when it opens).
+pub fn camera_of(s: &mut Session) -> String {
+    execute(s, "photo.inspect", &json!({})).ok().and_then(|v| v["meta"]["camera"].as_str().map(str::to_string)).unwrap_or_default()
+}
+
+/// The photo's embedded lens corrections, however the catalog holds them (a value in older
+/// LightCraft, a box since 0.22: `Borrow` reads both).
+fn embedded_lens(p: &lightcraft_engine::catalog::Photo) -> Option<&lightcraft_engine::develop::EmbeddedLens> {
+    p.embedded_lens.as_ref().map(std::borrow::Borrow::borrow)
+}
+
+/// Facts about photo `id`: size, name, camera, and how its white balance is edited.
+pub fn photo_facts(s: &Session, id: PhotoId, camera: &str) -> Value {
+    let Some(p) = s.catalog.photo(id) else { return Value::Null };
+    let info = s.source_info(id);
+    json!({
+        "id": id.0,
+        "name": p.file_name,
+        "camera": camera,
+        "width": p.width,
+        "height": p.height,
+        "raw": p.develops_raw(),
+        // Kelvin sliders for raws edited in Kelvin, a relative −100…100 scale for everything else
+        // (crates/ui-egui/src/panels/edit.rs: `raw` in `show`)
+        "kelvin": p.develops_raw() && !p.relative_wb(),
+        "lens": p.embedded_lens.is_some(),
+        "localTone": info.local_tone.is_some(),
+    })
+}
+
+/// Every control's value as its slider shows it, indexed controls (`pointColor.0.hueShift`,
+/// `redEye.1.darken`) included. White balance follows `show` in
+/// `crates/ui-egui/src/panels/edit.rs`: a Kelvin raw shows the white in effect, a relative photo
+/// as shot reads 6500 K / 0.
+pub fn control_values(s: &Session, id: PhotoId) -> Map<String, Value> {
+    let mut out = Map::new();
+    let (Some(p), Some(d)) = (s.catalog.photo(id), s.develop_of(id)) else { return out };
+    for c in controls::CONTROLS {
+        if let Some(v) = controls::get(&d, c.id) {
+            out.insert(c.id.into(), v.into());
+        }
+    }
+    for (cid, _) in controls::indexed_instances(&d) {
+        if let Some(v) = controls::get(&d, &cid) {
+            out.insert(cid, v.into());
+        }
+    }
+    let (temp, tint) = if p.develops_raw() && !p.relative_wb() {
+        lightcraft_engine::pipeline::local::effective_wb(&s.source_info(id), &d)
+    } else if d.wb.mode == lightcraft_engine::develop::WbMode::AsShot && p.relative_wb() {
+        (6500.0, 0.0)
+    } else {
+        (d.wb.temp, d.wb.tint)
+    };
+    out.insert("wb.temp".into(), temp.into());
+    out.insert("wb.tint".into(), tint.into());
+    out
+}
+
+/// The photo's develop settings as JSON (masks, spots, red eyes and crop included).
+pub fn settings_json(s: &Session, id: PhotoId) -> Value {
+    s.develop_of(id).map(|d| d.to_json()).unwrap_or(Value::Null)
+}
+
+/// The parametric tone curve as the renderer builds it from the region sliders: 65 output levels
+/// at x = i / 64 (the curve editor draws it).
+pub fn parametric_curve(s: &Session, id: PhotoId) -> Vec<f64> {
+    let Some(d) = s.develop_of(id) else { return Vec::new() };
+    let model = lightcraft_engine::pipeline::ParametricCurve::new(&d.curve);
+    (0..=64).map(|i| model.at(f64::from(i) / 64.0)).collect()
+}
+
+/// What the editing tools have selected, and whether there is something to undo or redo.
+pub fn tool_state(s: &Session) -> Value {
+    json!({
+        "activeMask": s.active_mask,
+        "activeSpot": s.active_spot,
+        "canUndo": !s.undo.is_empty(),
+        "canRedo": !s.redo.is_empty(),
+    })
+}
+
+// ---------------------------------------------------------------------------------------------
+// The registry the page builds its sliders from
+
+/// Every numeric control, in panel order: `{id, label, section, min, max, default, step,
+/// decimals, track, positions?}`, and the indexed templates (`pointColor.hueShift`, addressed as
+/// `pointColor.<i>.hueShift`) under `indexed`. `positions` is present only for a track that isn't
+/// linear (the Kelvin temperature): 1001 values, `positions[i]` = the value at track position
+/// `i / 1000`.
+pub fn controls_json() -> Value {
+    let spec = |c: &controls::ControlSpec| {
+        let mut v = json!({
+            "id": c.id, "label": c.label, "section": c.section, "min": c.min, "max": c.max,
+            "default": c.default, "step": c.step, "decimals": c.decimals, "track": c.track,
+        });
+        let linear = (0..=10).all(|i| {
+            let p = f64::from(i) / 10.0;
+            (c.value_at(p) - (c.min + p * (c.max - c.min))).abs() <= 1e-9 * (c.max - c.min).abs().max(1.0)
+        });
+        if !linear {
+            v["positions"] = Value::from((0..=1000).map(|i| c.value_at(f64::from(i) / 1000.0)).collect::<Vec<f64>>());
+        }
+        v
+    };
+    json!({
+        "controls": controls::CONTROLS.iter().map(spec).collect::<Vec<_>>(),
+        "indexed": controls::INDEXED.iter().map(spec).collect::<Vec<_>>(),
+    })
+}
+
+/// The white balance modes, as `[{id, label}]` (`id` is what `develop.wb` takes).
+pub fn wb_modes_json() -> Vec<Value> {
+    use lightcraft_engine::develop::WbMode;
+    WbMode::ALL.iter().filter(|m| **m != WbMode::Custom).map(|m| json!({"id": m, "label": m.label()})).collect()
+}
+
+/// The built-in profiles (looks), as `[{id, name, group}]`.
+pub fn profiles_json() -> Vec<Value> {
+    lightcraft_engine::presets::PROFILES.iter().map(|p| json!({"id": p.id, "name": p.name, "group": p.group})).collect()
+}
+
+/// The file picker's accept list: every extension this build of LightCraft imports, in both cases
+/// (`import::accept_list`, as LightCraft's own web build uses it).
+pub fn accept_list() -> String {
+    lightcraft_engine::import::accept_list()
+}
+
+/// The mask overlay views, by the names `MaskView::parse` reads.
+pub fn mask_views_json() -> Vec<Value> {
+    MaskView::ALL.iter().map(|v| Value::from(v.name())).collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Rendering
+
+/// What to render: `{w, h, draft?, before?, applyCrop?, overlay?}`.
+pub struct ViewRequest {
+    pub w: usize,
+    pub h: usize,
+    pub draft: bool,
+    pub before: bool,
+    pub apply_crop: bool,
+    pub overlay: Overlay,
+}
+
+impl ViewRequest {
+    pub fn from_json(v: &Value) -> ViewRequest {
+        let n = |k: &str, d: usize| v.get(k).and_then(Value::as_u64).map_or(d, |x| x as usize).clamp(1, 8192);
+        let b = |k: &str, d: bool| v.get(k).and_then(Value::as_bool).unwrap_or(d);
+        ViewRequest {
+            w: n("w", 1024),
+            h: n("h", 1024),
+            draft: b("draft", false),
+            before: b("before", false),
+            apply_crop: b("applyCrop", true),
+            overlay: v.get("overlay").map(overlay_from_json).unwrap_or_default(),
+        }
+    }
+}
+
+/// An overlay drawn into the render, from the page's JSON:
+/// `{kind: "mask", id, view?, color?, opacity?}` | `{kind: "allMasks", …}` | `{kind: "spots", threshold}` |
+/// `{kind: "pointColor", index}` | `{kind: "control", id}` (the clipping / detail preview a slider
+/// shows while Alt is held, `Overlay::for_control`).
+pub fn overlay_from_json(v: &Value) -> Overlay {
+    let num = |k: &str, d: f64| v.get(k).and_then(Value::as_f64).unwrap_or(d);
+    let view = || v.get("view").and_then(Value::as_str).and_then(MaskView::parse).unwrap_or_default();
+    let color = || {
+        let c: Vec<u8> =
+            v.get("color").and_then(Value::as_array).map(|a| a.iter().map(|x| x.as_u64().unwrap_or(0).min(255) as u8).collect()).unwrap_or_default();
+        if c.len() == 3 { [c[0], c[1], c[2]] } else { [224, 32, 48] }
+    };
+    let opacity = || num("opacity", 43.0).clamp(0.0, 100.0).round() as u8;
+    match v.get("kind").and_then(Value::as_str).unwrap_or("") {
+        "mask" => Overlay::Mask { id: num("id", 0.0).clamp(0.0, f64::from(u16::MAX)) as u16, view: view(), color: color(), opacity: opacity() },
+        "allMasks" => Overlay::AllMasks { view: view(), color: color(), opacity: opacity() },
+        "spots" => Overlay::Spots(num("threshold", 50.0).clamp(0.0, 100.0) as u8),
+        "pointColor" => Overlay::PointColorRange(num("index", 0.0).clamp(0.0, 255.0) as u8),
+        "control" => v.get("id").and_then(Value::as_str).and_then(Overlay::for_control).unwrap_or_default(),
+        _ => Overlay::None,
+    }
+}
+
+/// A rendered view: 8-bit sRGB RGBA pixels, and how they map onto the photo.
+pub struct View {
+    pub width: usize,
+    pub height: usize,
+    pub pixels: Vec<u8>,
+    /// `outToNorm`: affine `[a, b, c, d, e, f]` (x' = ax + cy + e, y' = bx + dy + f) from a pixel of this render to normalized photo
+    /// coordinates (the coordinates crop, spots, red eye, the pickers and masks are given in);
+    /// `ow`, `oh`: the oriented photo's size; `crop`: `{quad, angle, rect, flipH, flipV}` (the
+    /// crop box's corners in normalized coordinates, for the crop tool); `warp`: whether lens or
+    /// perspective corrections move pixels (masks are then on the photo before them).
+    pub map: Value,
+}
+
+/// Render photo `id` as `req` asks. `stages` keeps the intermediate results of this view, so a
+/// slider drag only redoes what the changed setting feeds.
+pub fn render_view(s: &mut Session, id: PhotoId, req: &ViewRequest, stages: &Arc<StageCache>) -> Result<View, String> {
+    let job = if req.before { s.render_job(id, req.w, req.h, true, req.apply_crop) } else { s.loupe_job(id, req.w, req.h, req.apply_crop) };
+    let mut job = job.ok_or("no such photo")?.with_overlay(req.overlay);
+    if req.draft {
+        job = job.draft();
+    }
+    job.stages = Some(stages.clone());
+    let settings = job.settings.clone();
+    let result = job.run();
+    s.accept(&result);
+    let out = result.rendered?;
+    let p = s.catalog.photo(id).ok_or("no such photo")?;
+    let frame = Frame::with_lens(p.width.max(1) as usize, p.height.max(1) as usize, &settings, req.apply_crop, embedded_lens(p));
+    let to_norm = frame.out_to_norm(out.image.width, out.image.height);
+    // the crop box as the crop tool draws it (crates/ui-egui/src/panels/detail/crop.rs: `frame_crop_quad`)
+    let geometry = p.develop.crop.geometry;
+    let quad = Frame { crop: geometry, ..frame.clone() }.crop_quad_norm();
+    let map = json!({
+        "outToNorm": to_norm.0,
+        "ow": frame.ow,
+        "oh": frame.oh,
+        "warp": frame.warp.as_ref().is_some_and(|w| w.moves_pixels()),
+        "crop": {
+            "quad": quad.iter().map(|q| [q.x, q.y]).collect::<Vec<_>>(),
+            "angle": geometry.angle,
+            "rect": [geometry.rect.x0, geometry.rect.y0, geometry.rect.x1, geometry.rect.y1],
+            "flipH": frame.flip_h,
+            "flipV": frame.flip_v,
+            "aspect": p.develop.crop.aspect,
+        },
+    });
+    let img = out.image;
+    Ok(View { width: img.width, height: img.height, pixels: img.data.into_flattened(), map })
+}
+
+// ---------------------------------------------------------------------------------------------
+// Export
+
+/// A finished file.
+pub struct Encoded {
+    pub bytes: Vec<u8>,
+    pub file_name: String,
+    pub mime: &'static str,
+}
+
+/// Export photo `id` with LightCraft's export options as JSON (`{"format": "jpeg", "quality": 90,
+/// "resize": {...}}`, see `ExportOptions` in `crates/engine/src/export.rs`); fields left out keep
+/// their defaults.
+pub fn export(s: &mut Session, id: PhotoId, options: &Value) -> Result<Encoded, String> {
+    let o: lightcraft_engine::export::ExportOptions = serde_json::from_value(options.clone()).map_err(|e| format!("export options: {e}"))?;
+    let out = lightcraft_engine::export::export_photo(s, id, &o, 1)?;
+    let ext = out.file_name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    let mime = match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "png" => "image/png",
+        "webp" => "image/webp",
+        "tif" | "tiff" => "image/tiff",
+        "avif" => "image/avif",
+        "jxl" => "image/jxl",
+        _ => "application/octet-stream",
+    };
+    Ok(Encoded { bytes: out.bytes, file_name: out.file_name, mime })
+}

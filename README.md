@@ -1,0 +1,131 @@
+# Photo Color Grading：LightCraft 網頁版（純前端）
+
+把 [LightCraft](https://github.com/storytold/lightcraft) 的修圖引擎（純 Rust）編譯成 WebAssembly，做成一個**純前端**的修圖網頁：
+手機、電腦都能用，照片只在本機處理，不會上傳到任何伺服器。
+
+介面依照 LightCraft 的設計（右側工具列與面板、滑桿、區塊、色輪、配色都照它的 Charcoal 主題），保留右側所有**非 AI** 的工具：
+
+| 工具列 | 內容 |
+|---|---|
+| 編輯 | 自動、黑白、重設；描述檔與總量；**光線**＋曲線（參數／RGB／R／G／B 點曲線、目標調整）；**色彩**：白平衡模式與滴管、色溫、色調、自然飽和度、飽和度，混色器（HSL／色彩、色相／飽和度／明度／全部、目標調整；黑白時為黑白混色器）與**點色彩**（滴管取樣），**色彩分級**（三向色輪與單一色輪、混合、平衡）；**效果**（紋理、清晰度、去朦朧、暗角三種樣式、顆粒）；**細節**（銳利化、雜訊抑制、移除熱像素）；**光學**（移除色差、鏡頭校正、手動、去除邊緣色差）；**校正**。每個區塊的眼睛圖示可暫時關閉該區塊效果 |
+| 裁切與旋轉 | 在照片上拖曳裁切框的角與邊、在框外拖曳旋轉；長寬比與鎖定、向左／右旋轉、水平／垂直翻轉、交換長寬比、拉直（含自動）、疊加參考線；透視校正（自動／水平／垂直／完整）、變形滑桿 |
+| 移除 | 移除、內容感知、修復、仿製筆刷，在照片上塗抹；選取、拖曳斑點與來源；尋找灰塵斑點；視覺化斑點 |
+| 遮色片 | 筆刷、線性漸層、放射狀漸層、明度範圍、色彩範圍；在照片上繪製與拖曳控制點；增加／減去元件、反轉、複製、顯示覆蓋；遮色片的局部調整滑桿 |
+| 紅眼 | 紅眼／寵物眼，在照片上框選；瞳孔大小、變暗、眼神光 |
+| 版本、歷史紀錄 | 每一步編輯（點選即可回到該步）；建立、還原、重新命名、刪除版本 |
+
+另外：
+- 底部的「顯示原始照片」（按住，或按住 `\`）與「編輯前／後」（左右並排、上下並排、左右分割、上下分割，分割線可拖曳；`Y` 切換）。
+- 在照片上拖曳來調整右側滑桿：曲線與混色器的**目標調整**（⊙↕）、白平衡與點色彩、色彩範圍的**滴管**。
+- 復原／重做（每次拖曳是一個步驟）、直方圖、滾輪／雙指縮放與平移、匯出 JPEG／PNG／WebP／TIFF（手機可「分享」存到相簿）。
+- 介面語言跟著瀏覽器，直接使用 LightCraft 自己的翻譯檔（繁中、簡中、日文等 17 種）。
+- 同一張照片（檔名、大小、日期相同）再次開啟時，會接續上次的編輯。
+
+**刻意不做的 AI 功能**：AI 降噪、AI 去除色邊、鏡頭模糊（深度與主體偵測）、AI 遮色片（主體、天空、背景、物件、描述）。
+**HDR 編輯**也沒有放（瀏覽器的 canvas 無法顯示 HDR）。
+
+支援格式（對標 LightCraft 的匯入清單 `import::EXTENSIONS`，檔案選擇器直接用它的 `accept_list()`）：
+
+| 格式 | 解碼 | 驗證 |
+|---|---|---|
+| JPEG、PNG、TIFF、WebP、PSD、JPEG XL、GIF、BMP（PSB 與 PSD 同一個解碼器） | LightCraft | 每種格式一個範例檔，本機與瀏覽器都測試（PSB 沒有範例檔） |
+| HEIC／HEIF | LightCraft 的 HEIF 解碼器（`heif` 功能，本專案預設開啟） | 同上 |
+| AVIF | **瀏覽器自己的解碼器**（LightCraft 的 AVIF 解碼器只編進原生版），轉成無損像素交給 LightCraft；每色版 8 位元 | 同上 |
+| 相機 RAW：DNG、CR2、CR3、CRW、NEF、NRW、ARW、RAF、ORF、PEF、RW2、RWL、RAW、SRW、ERF、MRW、MEF、3FR、FFF、IIQ、X3F、KDC、MOS | LightCraft | 前 17 種用 raw.pixls.us 的 CC0 範例在瀏覽器版實測過；3FR、FFF、IIQ、X3F、KDC、MOS 尚未實測 |
+
+LightCraft 解不開或解碼時出錯的檔案，會再交給瀏覽器的解碼器試一次。
+
+HEIC 的 HEVC 解碼涉及專利，LightCraft 預設不開、讓發行者自行決定；本專案預設開啟，若要關閉，以
+`cargo build -p grade-wasm --no-default-features` 建置。
+
+## 架構
+
+```
+web/                  頁面（HTML／CSS／JS 模組，無框架、無打包工具）
+ ├─ app.js            工具列、面板切換、編輯前／後、開檔、匯出
+ ├─ panels/*.js       編輯、裁切、移除、遮色片、紅眼、歷史紀錄／版本（照 LightCraft 的 ui-egui 面板）
+ ├─ view.js           照片顯示、縮放、編輯前／後、座標換算
+ ├─ tools.js          照片上的工具：裁切框、筆刷、遮色片控制點、紅眼、滴管、目標調整
+ ├─ engine.js         把 LightCraft 指令依序送進 worker，合併連續的滑桿變更與重繪
+ └─ worker.js         Web Worker：LightCraft 在這裡執行，不卡畫面
+        │  LightCraft 指令（id + JSON） ／ RGBA 像素 + 座標對應
+crates/grade-wasm     wasm-bindgen 包裝
+crates/grade-core     一個 LightCraft Session（一張照片），純 Rust，可在本機測試
+ └─ src/upstream.rs   ★ 唯一呼叫 LightCraft 的檔案
+lightcraft/           上游 repo（git submodule，不修改）
+```
+
+網頁裡的每個編輯動作，都是 LightCraft 引擎自己的**指令**：`develop.set`、`develop.targeted`、`develop.wbPick`、`curve.reset`、
+`crop.drag`、`crop.straighten`、`spot.add`、`mask.add`、`mask.brushStroke`、`mask.update`、`redeye.add`、`history.restore`、
+`version.create`、`edit.undo`…，參數就是 LightCraft 文件（`docs/control-protocol.md`、`docs/mcp.md`）裡的 JSON。
+所以每個工具的行為（自動找修復來源、紅眼偵測瞳孔、裁切框限制在照片內、白平衡換算、遮色片計算、歷史紀錄合併…）都跟桌面版一致，
+網頁只負責畫介面與把滑鼠／手指動作轉成指令。
+
+## 跟著 LightCraft 更新，盡量不用改程式
+
+1. **只有一個檔案碰上游 Rust API。** `crates/grade-core/src/upstream.rs` 是唯一 `use lightcraft_*` 的地方（測試除外）。
+   上游改了函式參數，只要改這個檔案；wasm 介面與網頁不受影響。
+2. **主要依賴上游最穩定的介面：指令。** LightCraft 規定「每個功能都要能透過自動化介面使用」，指令 id 與 JSON 參數是它給 AI 代理與控制通道用的公開介面。
+   本專案把指令原封不動送進引擎（只開放編輯類的命名空間），上游新增參數或修正行為，網頁直接受益。
+3. **滑桿來自上游的控制項清單**（id、範圍、預設值、軌道顏色），**文字來自上游的翻譯檔**；上游新增的滑桿會出現在該區塊的「更多」裡。
+4. **相依版本跟上游一致。** `scripts/sync-lock.sh` 以上游的 `Cargo.lock` 為起點。
+5. **照抄的部分會被追蹤。** 介面版面、手勢、少數 egui 介面才有的規則（JPEG 的相對白平衡刻度、遮色片控制點的幾何）是照 LightCraft 的
+   `ui-egui` 實作的，註解都寫明出處；這些上游檔案列在 `scripts/upstream-watch.txt`，有變動時自動更新的報告會列出來。
+6. **自動更新與把關。** `.github/workflows/update-lightcraft.yml` 每天把 submodule 移到上游最新版 → 同步 `Cargo.lock` →
+   本機測試（真的跑 LightCraft 指令：滑桿、遮色片、斑點、紅眼、裁切、目標調整、滴管、匯出、DNG RAW）→ 建置 wasm →
+   用 Chrome 以滑鼠操作整個網頁（拖滑桿、拖曲線、拖色輪、在照片上裁切／塗抹／畫遮色片／框紅眼、歷史紀錄、版本、編輯前／後、匯出、RAW、手機版面）。
+   全部通過才 commit 並發佈到 GitHub Pages；任何一步失敗就**不發佈**（網站維持在前一版），並開一個 `lightcraft-update` issue。
+
+實測：`upstream.rs` 同一份程式碼在 LightCraft **v0.21.1** 與 **main（0.22.0 之後）** 都能建置並通過全部本機測試；
+兩版之間上游改過的 API（`embedded_lens` 的型別、`Meta::camera_name` 是新加的）都在這個檔案裡吸收掉了。
+
+預設追蹤上游 `main`（上游 CI 通過才會合併）。只想跟正式版：在 repo 的 Settings → Secrets and variables → Actions → Variables
+新增 `LIGHTCRAFT_TRACK = release`。手動執行 workflow 時也可以指定任一 branch、tag 或 commit。
+
+### 已知的上游問題
+
+LightCraft 的 RAW 載入在「移除熱像素」開啟時（RAW 預設開啟）會呼叫 `std::time::Instant::now()`（`crates/engine/src/files/load.rs`），
+這在瀏覽器的 wasm 會直接中止。網頁版因此在 RAW 解碼時略過感光元件層的熱像素修補（其餘 RAW 處理不變）；上游修正後，刪掉
+`upstream.rs` 裡那一行判斷即可。
+
+## 本機開發
+
+需要：Rust stable（≥ 1.95）、`wasm32-unknown-unknown` target、與 `Cargo.lock` 中 `wasm-bindgen` 版本相同的 wasm-bindgen-cli、Node 20 以上（只有測試需要）。
+
+```sh
+git submodule update --init --depth 1
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.129 --locked   # 版本以 Cargo.lock 為準，build 腳本會提示
+
+cargo test -p grade-core          # 用 LightCraft 引擎跑的本機測試
+scripts/build-web.sh              # 輸出到 dist/（--dev：較快的除錯版）
+npm install && npm run serve      # http://127.0.0.1:8080/
+npm run test:e2e                  # 用本機 Chrome 操作整個網頁，截圖在 tests/e2e/out/
+npm run test:formats -- <資料夾>   # 用瀏覽器版 wasm 開啟資料夾裡每個檔案，列出開不了的（預設：範例格式）
+```
+
+手動更新上游：`scripts/update-lightcraft.sh`（或 `release`、任一 ref），然後重跑上面的測試。
+網址參數：`?lang=en`、`?lang=zh-Hant`、`?lang=ja`… 指定介面語言。
+
+## 部署到 GitHub Pages
+
+1. 把這個 repo 推上 GitHub（`lightcraft/` 是 submodule，指向 `https://github.com/storytold/lightcraft`）。
+2. Settings → Pages → Build and deployment → Source 選 **GitHub Actions**。
+3. 推到 `main` 會自動執行 `.github/workflows/site.yml`：建置、測試、發佈。
+4. 自動更新 workflow 會直接 push 到 `main`。如果 `main` 有分支保護，需要允許 `github-actions[bot]` 推送。
+
+任何靜態主機都可以放 `dist/`，只要 `.wasm` 以 `application/wasm` 送出；不需要 COOP／COEP 標頭。
+
+## 限制與備註
+
+- **下載大小**：wasm 約 18 MB，gzip 約 6 MB（brotli 約 4 MB）。整個 LightCraft 引擎（所有解碼器、指令、編碼器）都在裡面；
+  瀏覽器會快取，第二次開啟就不用再下載。
+- **預覽解析度**：編輯時以畫面大小（× 縮放 × 螢幕密度，最多 4096 px）即時算圖，拖曳時用草稿品質；匯出時從原檔完整解碼。
+- **鏡頭或透視校正時的遮色片**：遮色片座標在校正之前，網頁畫控制點用的是校正後的對應，校正很強時控制點位置會略有偏差（算圖本身正確）。
+- **手機記憶體**：很大的 RAW 匯出「原始尺寸」可能超出手機瀏覽器的記憶體，可以選較小的長邊。
+- **AVIF** 由瀏覽器解碼，只有 8 位元 sRGB（HDR／10 位元的 AVIF 會失去高位元資訊）；需要支援 AVIF 的瀏覽器（Chrome 85+、Firefox 93+、Safari 16.4+）。
+
+## 授權
+
+本專案與 LightCraft 相同：MIT OR Apache-2.0。LightCraft 的名稱與商標屬於其作者；本網頁只以文字註明使用 LightCraft，未使用其品牌圖檔。
+介面圖示是本專案自己畫的線條圖示。

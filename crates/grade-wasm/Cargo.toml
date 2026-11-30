@@ -1,0 +1,21 @@
+[package]
+name = "grade-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "The editor compiled to WebAssembly for the web page (build with scripts/build-web.sh)"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+grade-core = { workspace = true }
+serde_json = { workspace = true }
+wasm-bindgen = { workspace = true }
+
+[features]
+default = ["heif"]
+# HEIC/HEIF photos (see grade-core's `heif`): `--no-default-features` builds without them.
+heif = ["grade-core/heif"]

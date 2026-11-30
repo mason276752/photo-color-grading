@@ -1,0 +1,101 @@
+# Follow LightCraft: once a day, move the lightcraft/ submodule to the newest upstream revision,
+# rebuild and test the site, and when everything passes commit the update and publish it.
+# When something fails, nothing is committed or published (the site stays on the previous
+# LightCraft) and an issue labelled `lightcraft-update` says what broke.
+#
+# Which upstream revision: the `track` input, else the repository variable LIGHTCRAFT_TRACK,
+# else `main`. `release` follows the newest vX.Y.Z tag instead.
+name: Update LightCraft
+
+on:
+  schedule:
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      track:
+        description: "main, release (newest vX.Y.Z tag), or any branch, tag or commit"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: update-lightcraft
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      issues: write
+    outputs:
+      changed: ${{ steps.bump.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - name: Move lightcraft/ to the newest upstream revision
+        id: bump
+        env:
+          TRACK: ${{ inputs.track || vars.LIGHTCRAFT_TRACK || 'main' }}
+        run: scripts/update-lightcraft.sh "$TRACK"
+
+      - if: steps.bump.outputs.changed == 'true'
+        uses: ./.github/actions/build-site
+
+      - name: Commit the update
+        if: steps.bump.outputs.changed == 'true'
+        env:
+          LABEL: ${{ steps.bump.outputs.label }}
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add lightcraft Cargo.lock
+          git commit -m "Update $LABEL" -m "$(cat target/lightcraft-update.md)"
+          git pull --rebase --quiet
+          git push
+
+      - if: steps.bump.outputs.changed == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+      - name: Report a failed update
+        if: failure() && steps.bump.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          LABEL: ${{ steps.bump.outputs.label }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          {
+            cat target/lightcraft-update.md
+            echo
+            echo "Failed run: $RUN_URL"
+            echo
+            echo "The site stays on the previous LightCraft until this passes. Calls into LightCraft are all in"
+            echo "crates/grade-core/src/upstream.rs, which is usually the one file to change."
+          } > target/issue.md
+          gh label create lightcraft-update --color F0B232 --description "Automatic LightCraft updates" --force
+          existing="$(gh issue list --state open --label lightcraft-update --json number --jq '.[0].number // empty')"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body-file target/issue.md
+          else
+            gh issue create --title "LightCraft update failed: $LABEL" --label lightcraft-update --body-file target/issue.md
+          fi
+
+  deploy:
+    needs: update
+    if: needs.update.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

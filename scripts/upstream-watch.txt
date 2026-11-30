@@ -1,0 +1,43 @@
+# LightCraft files this project follows. When an update changes one of them, the update workflow
+# lists it in its report (the commit message, or the issue when the update fails), so the parts
+# mirrored here can be compared by hand. The site is still built and tested either way.
+
+# entry points crates/grade-core/src/upstream.rs calls
+crates/engine/src/lib.rs
+crates/engine/src/media/session.rs
+crates/engine/src/media/render.rs
+crates/engine/src/media/source.rs
+crates/engine/src/files/load.rs
+crates/engine/src/export.rs
+crates/engine/src/export/options.rs
+crates/engine/src/export/prepare.rs
+crates/pipeline/src/geometry.rs
+crates/pipeline/src/visualize.rs
+crates/pipeline/src/local.rs
+crates/develop/src/controls.rs
+crates/develop/src/settings.rs
+apps/lightcraft-web/src/store.rs
+
+# the commands the page sends, and their parameters
+crates/engine/src/cmd/develop.rs
+crates/engine/src/cmd/masks.rs
+crates/engine/src/cmd/curves.rs
+crates/engine/src/cmd/query.rs
+
+# the desktop UI the page reproduces (layout, gestures, rules)
+crates/ui-egui/src/panels/strip.rs
+crates/ui-egui/src/panels/edit.rs
+crates/ui-egui/src/panels/edit/sliders.rs
+crates/ui-egui/src/panels/edit/curve.rs
+crates/ui-egui/src/panels/edit/mixer.rs
+crates/ui-egui/src/panels/edit/grading.rs
+crates/ui-egui/src/panels/right/crop.rs
+crates/ui-egui/src/panels/right/history.rs
+crates/ui-egui/src/panels/masking.rs
+crates/ui-egui/src/panels/detail.rs
+crates/ui-egui/src/panels/detail/crop.rs
+crates/ui-egui/src/panels/detail/retouch.rs
+crates/ui-egui/src/panels/detail/masks.rs
+crates/ui-egui/src/widgets.rs
+crates/ui-egui/src/theme.rs
+crates/ui-egui/src/i18n.rs

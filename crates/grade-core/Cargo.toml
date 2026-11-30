@@ -1,0 +1,26 @@
+[package]
+name = "grade-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Photo editor core on top of LightCraft: decode, develop settings, render, export. No browser code."
+
+[dependencies]
+lightcraft-engine = { workspace = true }
+lightcraft-pipeline = { workspace = true }
+lightcraft-develop = { workspace = true }
+lightcraft-raster = { workspace = true }
+lightcraft-codecs = { workspace = true }
+lightcraft-preview = { workspace = true }
+miniz_oxide = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[features]
+default = ["heif"]
+# HEIC/HEIF photos, through LightCraft's own optional decoder (craft-heif, pure Rust). LightCraft
+# leaves it off by default so that whoever ships a build decides about HEVC patents; this site
+# opens HEIC, as LightCraft built with `--features heif` does. `--no-default-features` drops it.
+heif = ["lightcraft-codecs/heif"]

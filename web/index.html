@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <meta name="theme-color" content="#2d2d2d">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="description" content="LightCraft's photo editor in the browser: raw development, color grading, masks, crop and retouching, compiled to WebAssembly. Your photos never leave your device.">
+  <title>Photo Grading</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="style.css?v=__BUILD__">
+  <script type="module" src="app.js?v=__BUILD__"></script>
+</head>
+<body>
+  <header class="topbar">
+    <button id="openBtn" class="tb-btn" type="button" disabled>Open</button>
+    <span class="file-name" id="fileName"></span>
+    <span class="grow"></span>
+    <button id="undoBtn" class="tb-btn icon" type="button" disabled></button>
+    <button id="redoBtn" class="tb-btn icon" type="button" disabled></button>
+    <button id="exportBtn" class="tb-btn primary" type="button" disabled>Export</button>
+  </header>
+
+  <main class="workspace">
+    <section class="stage-col">
+      <div class="stage" id="stage" aria-label="Photo">
+        <div class="empty" id="empty">
+          <p class="empty-title" data-t="Drop a photo here, or">Drop a photo here, or</p>
+          <button id="emptyOpenBtn" class="tb-btn primary big" type="button" data-t="Open a photo" disabled>Open a photo</button>
+          <p class="empty-note" data-t="JPEG, PNG, TIFF, WebP, HEIC, AVIF, JPEG XL, PSD and camera raw files. Your photo stays on this device.">JPEG, PNG, TIFF, WebP, HEIC, AVIF, JPEG XL, PSD and camera raw files. Your photo stays on this device.</p>
+        </div>
+        <div class="busy" id="busy" hidden><span class="spinner" aria-hidden="true"></span><span id="busyText"></span></div>
+      </div>
+      <div class="bottombar">
+        <button id="originalBtn" class="tb-btn small" type="button" disabled>Show Original</button>
+        <select id="layoutSel" class="tb-select" disabled></select>
+        <span class="grow"></span>
+        <span class="credit" id="credit"></span>
+        <button id="zoomBtn" class="tb-btn small" type="button" disabled>Fit</button>
+      </div>
+    </section>
+
+    <aside class="panel" id="panel">
+      <div class="panel-tabs"><span class="panel-tab" data-t="Tools">Tools</span></div>
+      <canvas id="histogram" class="histogram" aria-hidden="true"></canvas>
+      <div class="panel-body" id="panelBody"></div>
+    </aside>
+
+    <nav class="strip" id="strip" aria-label="Tool strip"></nav>
+  </main>
+
+  <input type="file" id="fileInput" hidden accept="image/*">
+
+  <dialog id="exportDialog" class="dialog">
+    <form method="dialog" id="exportForm">
+      <h2 data-t="Export">Export</h2>
+      <label class="field"><span data-t="Format">Format</span>
+        <select id="exFormat">
+          <option value="jpeg">JPEG</option>
+          <option value="png">PNG</option>
+          <option value="webp">WebP</option>
+          <option value="tiff">TIFF</option>
+        </select>
+      </label>
+      <label class="field" id="exQualityField"><span data-t="Quality">Quality</span>
+        <span class="field-row"><input type="range" id="exQuality" min="1" max="100" value="90"><output id="exQualityOut">90</output></span>
+      </label>
+      <label class="field"><span data-t="Long edge">Long edge</span>
+        <select id="exSize">
+          <option value="0" data-t="Original size">Original size</option>
+          <option value="4096">4096 px</option>
+          <option value="3000">3000 px</option>
+          <option value="2048">2048 px</option>
+          <option value="1080">1080 px</option>
+        </select>
+      </label>
+      <div class="dialog-actions" id="exActions">
+        <button value="cancel" class="tb-btn" data-t="Cancel" formnovalidate>Cancel</button>
+        <button value="go" class="tb-btn primary" id="exGo" data-t="Export">Export</button>
+      </div>
+      <div class="dialog-actions" id="exDone" hidden>
+        <button type="button" class="tb-btn" id="exShare" data-t="Share">Share</button>
+        <button type="button" class="tb-btn primary" id="exDownload" data-t="Download">Download</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>
