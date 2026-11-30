@@ -34,22 +34,20 @@ export function render(app, root) {
   head.append(el('div', 'lc-edit-title', t('Edit')));
   const bw = d.treatment === 'bw';
   const buttons = row(
-    textButton(t('Auto'), () => {
-      app.run('develop.auto');
-      app.toast(t('Auto settings applied'));
-    }),
-    textButton(t('B&W'), () => app.run('develop.treatment', {}), { active: bw }),
+    textButton(t('Auto'), () => app.autoSettings(), { title: app.tip('Auto Settings', 'auto') }),
+    textButton(t('B&W'), () => app.run('develop.treatment', {}), { active: bw, title: app.tip('Black & White', 'bw') }),
     el('span', 'grow'),
-    textButton(t('Reset'), () => app.run('develop.reset', {}), { title: t('Reset all edits') }),
+    textButton(t('Reset'), () => app.run('develop.reset', {}), { title: app.tip('Reset Edits', 'reset') }),
   );
   head.append(buttons);
   root.append(head, divider());
 
   // profile
+  // LightCraft's profiles under their group headings (Basic, Film, …), each group once
   const groups = [];
   for (const p of app.catalog.profiles) {
-    let g = groups.find((x) => x.group === p.group);
-    if (!g) groups.push((g = { group: t(p.group), items: [] }));
+    let g = groups.find((x) => x.key === p.group);
+    if (!g) groups.push((g = { key: p.group, group: t(p.group), items: [] }));
     g.items.push([p.id, t(p.name)]);
   }
   root.append(padded(dropdown(groups, d.profile?.id || 'lc.color', (id) => app.run('develop.profile', { id }), { label: t('Profile'), title: t('Profile') })));
@@ -77,11 +75,11 @@ export function render(app, root) {
     const wb = row(
       dropdown(modes, d.wb?.mode || 'asShot', (mode) => app.run('develop.wb', { mode }), { label: t('White Balance'), title: t('White Balance') }),
       el('span', 'grow'),
-      iconButton('picker', t('White Balance Selector (W)'), () => app.setUi({ tool: ui.tool === 'wbPicker' ? '' : 'wbPicker' }), { active: ui.tool === 'wbPicker' }),
+      iconButton('picker', app.tip('White Balance Selector', 'wbPicker'), () => app.setUi({ tool: ui.tool === 'wbPicker' ? '' : 'wbPicker' }), { active: ui.tool === 'wbPicker' }),
     );
     wb.classList.add('lc-pad');
     b.append(wb);
-    app.bind((s) => (wb.querySelector('select').value = s.settings.wb?.mode || 'asShot'));
+    app.bind((s) => wb.querySelector('.lc-dropdown').setValue(s.settings.wb?.mode || 'asShot'));
     add(b, 'wb.temp', 'wb.tint', 'color.vibrance', 'color.saturation');
     fly(b, 'mixer', bw ? 'B&W Mixer' : 'Color Mixer', 'radial', (f) => mixer(app, f));
     fly(b, 'grading', 'Color Grading', 'gradeAll', (f) => grading(app, f));

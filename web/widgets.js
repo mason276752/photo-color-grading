@@ -314,7 +314,8 @@ export function iconButton(name, title, onClick, { active = false, size = 18, di
   const b = el('button', `lc-icon-btn ${cls}`);
   b.type = 'button';
   b.title = title;
-  b.setAttribute('aria-label', title);
+  // the accessible name is the label alone, without a key hint (as `accessible_label` upstream)
+  b.setAttribute('aria-label', title.replace(/\s?[(（][^()（）]+[)）]$/, ''));
   b.setAttribute('aria-pressed', String(!!active));
   b.disabled = disabled;
   b.innerHTML = svg(name, size);
@@ -322,32 +323,123 @@ export function iconButton(name, title, onClick, { active = false, size = 18, di
   return b;
 }
 
-// A label + dropdown, LightCraft's "Profile  Color ▾" row.
-export function dropdown(items, current, onPick, { label, title } = {}) {
-  const wrap = el('label', 'lc-dropdown');
+// A label + dropdown, LightCraft's "Profile  Color ▾" row: the value with its chevron right after
+// it, opening a popup menu (`widgets::dropdown` + `egui::Popup::menu` upstream) with group
+// headings, a check by the current item, the arrow keys and Esc. `items`: [value, label,
+// disabled?] or {group, items}; `placeholder`: what an action menu (no current value) shows.
+// `.setValue(v)` shows another value.
+export function dropdown(items, current, onPick, { label, title, placeholder, icon } = {}) {
+  const wrap = el('div', 'lc-dropdown');
   if (label) wrap.append(el('span', 'lc-dropdown-label', label));
-  const sel = el('select');
-  if (title) sel.setAttribute('aria-label', title);
-  for (const it of items) {
-    if (it.group) {
-      const g = document.createElement('optgroup');
-      g.label = it.group;
-      for (const [v, l] of it.items) g.append(new Option(l, v));
-      sel.append(g);
-    } else {
-      const o = new Option(it[1], it[0]);
-      if (it[2]) o.disabled = true;
-      sel.append(o);
-    }
+  const btn = el('button', 'lc-dropdown-btn');
+  btn.type = 'button';
+  btn.setAttribute('aria-haspopup', 'listbox');
+  btn.setAttribute('aria-expanded', 'false');
+  if (title) {
+    btn.setAttribute('aria-label', title);
+    btn.title = title;
   }
-  sel.value = current;
-  sel.addEventListener('change', () => onPick(sel.value));
-  wrap.append(sel);
+  const text = el('span', 'lc-dropdown-text');
+  if (icon) btn.append(iconEl(icon, 16));
+  btn.append(text, iconEl('chevronDown', 14));
+  const flat = items.flatMap((it) => (it.group ? it.items : [it]));
+  let value = current;
+  const show = () => (text.textContent = flat.find((i) => i[0] === value && !(placeholder && i[2]))?.[1] ?? placeholder ?? '');
+  show();
+  btn.addEventListener('click', () => openMenu(btn, items, placeholder ? null : value, (v) => {
+    if (!placeholder) {
+      value = v;
+      show();
+    }
+    onPick(v);
+  }));
+  wrap.append(btn);
+  wrap.setValue = (v) => {
+    value = v;
+    show();
+  };
   return wrap;
 }
 
-export function checkbox(label, checked, onChange) {
+let openedMenu = null;
+function closeMenu() {
+  if (!openedMenu) return;
+  openedMenu.menu.remove();
+  openedMenu.btn.setAttribute('aria-expanded', 'false');
+  document.removeEventListener('pointerdown', openedMenu.outside, true);
+  window.removeEventListener('resize', closeMenu);
+  openedMenu = null;
+}
+
+function openMenu(btn, items, current, onPick) {
+  const again = openedMenu?.btn === btn;
+  closeMenu();
+  if (again) return;
+  const menu = el('div', 'lc-menu');
+  menu.setAttribute('role', 'listbox');
+  const buttons = [];
+  const add = ([value, label, disabled, hint]) => {
+    const b = el('button', 'lc-menu-item');
+    b.type = 'button';
+    b.dataset.value = value;
+    b.setAttribute('role', 'option');
+    b.setAttribute('aria-selected', String(value === current));
+    b.disabled = !!disabled;
+    b.append(el('span', 'lc-menu-check', value === current ? '✓' : ''), el('span', 'grow', label));
+    if (hint) b.append(el('kbd', 'lc-menu-key', hint));
+    b.addEventListener('click', () => {
+      closeMenu();
+      onPick(value);
+      btn.focus();
+    });
+    menu.append(b);
+    if (!disabled) buttons.push(b);
+  };
+  for (const it of items) {
+    if (it.group) {
+      menu.append(el('div', 'lc-menu-group', it.group));
+      it.items.forEach(add);
+    } else if (!(current === null && it[2])) add(it);
+  }
+  document.body.append(menu);
+  // below the button, or above it when there's more room there; never past the window
+  const r = btn.getBoundingClientRect();
+  const below = window.innerHeight - r.bottom - 8, above = r.top - 8;
+  const down = below >= Math.min(menu.scrollHeight, 320) || below >= above;
+  menu.style.maxHeight = `${Math.max(120, Math.min(down ? below : above, window.innerHeight * 0.7))}px`;
+  const w = menu.offsetWidth;
+  menu.style.left = `${Math.max(8, Math.min(r.left, window.innerWidth - w - 8))}px`;
+  if (down) menu.style.top = `${r.bottom + 4}px`;
+  else menu.style.bottom = `${window.innerHeight - r.top + 4}px`;
+  btn.setAttribute('aria-expanded', 'true');
+  const focusAt = (i) => buttons[(i + buttons.length) % buttons.length]?.focus();
+  const at = buttons.findIndex((b) => b.dataset.value === String(current));
+  focusAt(at < 0 ? 0 : at);
+  buttons[at]?.scrollIntoView({ block: 'nearest' });
+  menu.addEventListener('keydown', (e) => {
+    const i = buttons.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') focusAt(i + 1);
+    else if (e.key === 'ArrowUp') focusAt(i - 1);
+    else if (e.key === 'Home') focusAt(0);
+    else if (e.key === 'End') focusAt(buttons.length - 1);
+    else if (e.key === 'Escape' || e.key === 'Tab') {
+      closeMenu();
+      btn.focus();
+    } else return;
+    e.preventDefault();
+    e.stopPropagation();
+  });
+  const outside = (e) => {
+    if (!menu.contains(e.target) && !btn.contains(e.target)) closeMenu();
+  };
+  document.addEventListener('pointerdown', outside, true);
+  window.addEventListener('resize', closeMenu);
+  openedMenu = { menu, btn, outside };
+}
+
+export function checkbox(label, checked, onChange, { title } = {}) {
   const l = el('label', 'lc-check');
+  if (title) l.title = title;
   const c = el('input');
   c.type = 'checkbox';
   c.checked = !!checked;

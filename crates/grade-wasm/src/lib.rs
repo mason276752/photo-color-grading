@@ -142,6 +142,11 @@ impl WasmEditor {
         self.0.open(name, bytes).map(|v| v.to_string()).map_err(|e| JsError::new(&e))
     }
 
+    /// Add a photo to the filmstrip without showing it; returns its id.
+    pub fn add(&mut self, name: &str, bytes: Vec<u8>) -> Result<f64, JsError> {
+        self.0.add(name, bytes).map(|id| id as f64).map_err(|e| JsError::new(&e))
+    }
+
     /// Run one LightCraft command (`develop.set`, `mask.add`…); returns its result (JSON).
     pub fn run(&mut self, id: &str, params: &str) -> Result<String, JsError> {
         self.0.run(id, &parse(params)?).map(|v| v.to_string()).map_err(|e| JsError::new(&e))

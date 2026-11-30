@@ -41,10 +41,10 @@ for (const path of files.sort()) {
     console.log(`${ok ? 'ok  ' : 'FAIL'} ${name.padEnd(36)} ${String(s.photo.width).padStart(5)}×${String(s.photo.height).padEnd(5)} ${s.photo.raw ? 'raw ' : '    '}${s.photo.kelvin ? 'K' : ' '} open ${((t1 - t0) / 1000).toFixed(1)}s render ${((t2 - t1) / 1000).toFixed(1)}s mean ${mean.toFixed(0)}`);
     f.free();
   } catch (e) {
-    const msg = String(e?.message ?? e).replace(/\s+/g, ' ').slice(0, 140);
+    const msg = String(e?.message ?? e).replace(/\s+/g, ' ');
     const browser = /avif/i.test(name) && /not included in this build/.test(msg);
     if (!browser) failed++;
-    console.log(`${browser ? 'ok  ' : 'FAIL'} ${name.padEnd(36)} ${browser ? 'opened by the browser’s decoder in the page' : msg}`);
+    console.log(`${browser ? 'ok  ' : 'FAIL'} ${name.padEnd(36)} ${browser ? 'opened by the browser’s decoder in the page' : msg.slice(0, 160)}`);
   }
 }
 console.log(failed ? `\n${failed} of ${files.length} failed` : `\nall ${files.length} opened`);

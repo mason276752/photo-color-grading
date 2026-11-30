@@ -71,6 +71,6 @@ export function render(app, root) {
   }));
   root.append(padded(dropdown(
     [['auto', t('Auto')], ['always', t('Always')], ['selected', t('Selected')], ['never', t('Never')]],
-    ui.toolOverlay, (m) => app.setUi({ toolOverlay: m }), { label: t('Tool Overlay'), title: t('Tool Overlay') },
+    ui.toolOverlay, (m) => app.setUi({ toolOverlay: m }), { label: t('Tool Overlay'), title: app.tip('Tool Overlay', 'toolOverlay') },
   )));
 }

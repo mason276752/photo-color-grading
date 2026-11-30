@@ -429,3 +429,52 @@ fn a_damaged_stored_library_is_left_alone() {
     assert!(h.take_changes().unwrap().is_empty(), "nothing is written over the stored library");
     assert_eq!(h.storage()["stored"], false);
 }
+
+/// Several photos open at once (the filmstrip): copy one photo's edit and paste it to the selected
+/// others, whole or only some groups; thumbnails render for each.
+#[test]
+fn copy_and_paste_edit_settings_across_photos() {
+    let mut h = Host::new();
+    let a = h.add("a.png", gradient_png(96, 64)).unwrap();
+    let b = h.add("b.png", gradient_png(64, 64)).unwrap();
+    let c = h.add("c.png", gradient_png(80, 60)).unwrap();
+    run(&mut h, "host.show", json!({"id": a}));
+    let s = h.state();
+    assert_eq!(s["photo"]["id"].as_u64(), Some(a));
+    assert_eq!(
+        s["film"].as_array().map(|f| f.iter().map(|c| c["name"].as_str().unwrap_or("").to_string()).collect::<Vec<_>>()),
+        Some(vec!["a.png".into(), "b.png".into(), "c.png".into()])
+    );
+    run(&mut h, "develop.set", json!({"values": {"light.exposure": 1.0, "light.contrast": 30, "color.saturation": -40}}));
+    run(&mut h, "develop.copy", json!({}));
+    assert_eq!(h.state()["tools"]["clipboard"], true);
+
+    run(&mut h, "host.select", json!({"ids": [b, c], "active": b, "mode": "replace"}));
+    let s = h.state();
+    assert_eq!(s["photo"]["id"].as_u64(), Some(b), "the first selected is shown");
+    assert_eq!(s["tools"]["selected"], json!([b, c]));
+    run(&mut h, "develop.paste", json!({"ids": [b, c]}));
+    assert_eq!(h.state()["values"]["light.exposure"].as_f64(), Some(1.0), "pasted to the photo shown");
+    run(&mut h, "host.select", json!({"ids": [c], "active": c, "mode": "replace"}));
+    let s = h.state();
+    assert_eq!(
+        (s["values"]["light.contrast"].as_f64(), s["values"]["color.saturation"].as_f64()),
+        (Some(30.0), Some(-40.0)),
+        "and to the other selected"
+    );
+    assert!(s["film"].as_array().unwrap().iter().all(|c| c["edited"] == true), "every photo now has an edit: {}", s["film"]);
+
+    // only some groups: Light, without Color
+    run(&mut h, "host.show", json!({"id": a}));
+    run(&mut h, "develop.set", json!({"values": {"light.exposure": -0.5, "color.saturation": 25}}));
+    run(&mut h, "develop.copy", json!({"groups": ["light"]}));
+    run(&mut h, "host.select", json!({"ids": [b], "active": b}));
+    run(&mut h, "develop.paste", json!({"ids": [b]}));
+    let s = h.state();
+    assert_eq!((s["values"]["light.exposure"].as_f64(), s["values"]["color.saturation"].as_f64()), (Some(-0.5), Some(-40.0)));
+    assert!(h.run("host.show", &json!({"id": 9999})).is_err(), "only this visit's photos");
+
+    let t = h.render(&json!({"thumb": a, "edge": 64})).expect("a thumbnail");
+    assert!(t.width.max(t.height) <= 256 && t.width > 0, "{}×{}", t.width, t.height);
+    assert!(catalog()["settingsGroups"].as_array().unwrap().iter().any(|g| g["id"] == "light" && g["copy"] == true));
+}

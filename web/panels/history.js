@@ -6,7 +6,7 @@ import { svg } from '../icons.js';
 import { panelHeader } from './common.js';
 
 export function structure(state) {
-  return JSON.stringify([state.photo?.id, state.history]);
+  return JSON.stringify([state.photo?.id, state.history, state.film?.length]);
 }
 
 export function renderHistory(app, root) {
@@ -29,16 +29,37 @@ export function renderHistory(app, root) {
   }
   root.append(list);
   if (steps.length) root.append(padded(row(textButton(t('Clear History'), () => app.run('history.clear')))));
+  root.append(storage(app));
+}
+
+// Where the edits are kept: the library in this browser (losslessly compressed), or nowhere.
+function storage(app) {
+  const { t, tf } = app;
+  const st = app.engine.storage || {};
+  const box = el('div', 'lc-pad');
+  box.append(el('div', 'lc-subtitle lc-flush', t('Stored in this browser')));
+  const kb = (n) => (n / 1024).toFixed(n < 10240 ? 1 : 0);
+  const text = st.stored
+    ? tf('{photos} photos · {stored} KB (from {raw} KB, compressed without loss)', { photos: st.photos, stored: kb(st.compressed || 0), raw: kb(st.bytes || 0) })
+    : `${t('Edits are not stored this time')}${st.note ? ` (${t(st.note)})` : ''}`;
+  box.append(el('p', 'storage-info', text));
+  if (st.stored) box.append(textButton(t('Clear Stored Edits…'), () => app.clearStorage()));
+  return box;
+}
+
+// A new version of the photo's look, named by the user (⌘⇧S).
+export function createVersion(app) {
+  const { t } = app;
+  const n = (app.state?.history?.versions || []).length;
+  const name = prompt(t('Version name'), `${t('Version')} ${n + 1}`);
+  if (name !== null) app.run('version.create', name.trim() ? { name: name.trim() } : {});
 }
 
 export function renderVersions(app, root) {
   const { t, state } = app;
   const versions = state.history?.versions || [];
   root.append(panelHeader(app, 'Versions'));
-  root.append(padded(textButton(t('Create Version'), () => {
-    const name = prompt(t('Version name'), `${t('Version')} ${versions.length + 1}`);
-    if (name !== null) app.run('version.create', name.trim() ? { name: name.trim() } : {});
-  })));
+  root.append(padded(textButton(t('Create Version'), () => createVersion(app), { title: app.tip('Create Version', 'createVersion') })));
   const list = el('div', 'lc-list lc-pad');
   if (!versions.length) list.append(el('p', 'lc-hint', t('No versions yet. Create one to keep this look.')));
   versions.forEach((v, i) => {

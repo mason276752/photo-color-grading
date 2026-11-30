@@ -7,7 +7,9 @@ import { svg } from './icons.js';
 import { Engine } from './engine.js';
 import { Stage } from './view.js';
 import { Tools } from './tools.js';
-import { el } from './widgets.js';
+import { Film, renderCopyPaste, wireCopyPaste } from './film.js';
+import { dropdown, el } from './widgets.js';
+import { MAC, keyText, matches, setTip, touchOnly, wireTooltips, withKeys } from './keys.js';
 import * as Edit from './panels/edit.js';
 import * as Crop from './panels/crop.js';
 import * as Remove from './panels/remove.js';
@@ -21,13 +23,13 @@ const BUILD = new URL(import.meta.url).searchParams.get('v') || '';
 // The tool strip, as LightCraft's (`panels/strip.rs`): Edit, then the tools that take the panel's
 // place while used, then Versions and History.
 const PANELS = {
-  edit: { icon: 'sliders', tip: 'Edit (E)', key: 'e', module: Edit, render: Edit.render },
-  crop: { icon: 'crop', tip: 'Crop & Rotate (C)', key: 'c', module: Crop, render: Crop.render },
-  remove: { icon: 'eraser', tip: 'Remove (H)', key: 'h', module: Remove, render: Remove.render },
-  masking: { icon: 'mask', tip: 'Masking (M)', key: 'm', module: Masking, render: Masking.render },
+  edit: { icon: 'sliders', tip: 'Edit', shortcut: 'edit', module: Edit, render: Edit.render },
+  crop: { icon: 'crop', tip: 'Crop & Rotate', shortcut: 'crop', module: Crop, render: Crop.render },
+  remove: { icon: 'eraser', tip: 'Remove', shortcut: 'remove', module: Remove, render: Remove.render },
+  masking: { icon: 'mask', tip: 'Masking', shortcut: 'masking', module: Masking, render: Masking.render },
   redeye: { icon: 'eye', tip: 'Red Eye', module: RedEye, render: RedEye.render },
-  versions: { icon: 'versions', tip: 'Versions (Shift+V)', module: History, render: History.renderVersions },
-  history: { icon: 'clock', tip: 'History & Activity (Y)', module: History, render: History.renderHistory },
+  versions: { icon: 'versions', tip: 'Versions', shortcut: 'versions', module: History, render: History.renderVersions },
+  history: { icon: 'clock', tip: 'History', module: History, render: History.renderHistory },
 };
 const STRIP = [['edit'], ['crop', 'remove', 'masking', 'redeye'], ['versions', 'history']];
 
@@ -53,18 +55,20 @@ const UI_DEFAULTS = {
   visualizeSpots: false,
   spotsThreshold: 50,
   toolOverlay: 'auto',
-  brush: { size: 0.05, feather: 50, flow: 100, erase: false },
-  maskOverlay: true,
+  brush: { size: 0.04, feather: 50, flow: 60, erase: false, autoMask: false, pressure: true },
+  maskOverlayOn: false,
   maskView: 'color',
   cropOverlay: 'thirds',
   beforeAfter: 'single',
   showOriginal: false,
+  fullscreen: false,
+  filmstrip: true,
 };
 
 function loadUi() {
   try {
     const saved = JSON.parse(localStorage.getItem('pcg:ui') || '{}');
-    return { ...UI_DEFAULTS, ...saved, panel: 'edit', tool: '', showOriginal: false, brush: { ...UI_DEFAULTS.brush, ...(saved.brush || {}) } };
+    return { ...UI_DEFAULTS, ...saved, panel: 'edit', tool: '', showOriginal: false, fullscreen: false, brush: { ...UI_DEFAULTS.brush, ...(saved.brush || {}) } };
   } catch {
     return { ...UI_DEFAULTS };
   }
@@ -125,8 +129,9 @@ const app = {
     const before = this.ui;
     this.ui = { ...this.ui, ...patch };
     saveUi();
-    const relayout = ['panel', 'beforeAfter', 'showOriginal'].some((k) => k in patch && patch[k] !== before[k]);
-    const overlay = ['maskOverlay', 'maskView', 'visualizeSpots', 'spotsThreshold', 'pcVisualize', 'mixerTab'].some((k) => k in patch);
+    const relayout = ['panel', 'beforeAfter', 'showOriginal', 'filmstrip', 'fullscreen'].some((k) => k in patch && patch[k] !== before[k]);
+    if ('filmstrip' in patch) this.film.render(this.state);
+    const overlay = ['maskOverlayOn', 'maskView', 'visualizeSpots', 'spotsThreshold', 'pcVisualize', 'mixerTab'].some((k) => k in patch);
     renderPanel(true);
     renderStrip();
     renderBars();
@@ -139,17 +144,87 @@ const app = {
   overlayFor() {
     const ui = this.ui;
     const s = this.state;
-    if (!s?.photo) return null;
-    const adjusting = this.dragging && !String(this.dragging).startsWith('mask.');
-    if (ui.panel === 'masking' && ui.maskOverlay && !adjusting) {
-      const m = (s.settings.masks || []).find((x) => x.id === s.tools.activeMask);
-      if (m?.components?.length) return { kind: 'mask', id: m.id, view: ui.maskView, color: [224, 32, 48], opacity: 43 };
+    if (!s?.photo || ui.fullscreen) return null;
+    // a slider at work: the effect shows, not the overlay (it returns afterwards)
+    const adjusting = !!this.dragging;
+    if (ui.panel === 'masking' && !adjusting) {
+      // the mask under the pointer's pin, else the selected one when its overlay shows
+      // (`overlay_mask` in panels/detail.rs)
+      const masks = s.settings.masks || [];
+      const hover = this.maskGesture ? null : masks.find((x) => x.id === this.maskHover);
+      const active = masks.find((x) => x.id === s.tools.activeMask);
+      const m = hover || (active && this.maskOverlayShown(active) ? active : null);
+      if (m?.components?.length) return { kind: 'mask', id: m.id, view: ui.maskView, color: [230, 30, 40], opacity: 50 };
     }
     if (ui.panel === 'remove' && ui.visualizeSpots) return { kind: 'spots', threshold: ui.spotsThreshold };
     if (ui.panel === 'edit' && ui.pcVisualize && this.flyoutOpen('mixer') && ui.mixerTab === 'point' && s.settings.treatment !== 'bw' && (s.settings.point_colors || []).length) {
       return { kind: 'pointColor', index: Math.min(ui.pointColor, s.settings.point_colors.length - 1) };
     }
     return null;
+  },
+
+  // Full Screen Preview (F, `view.fullScreenPreview`): the photo alone on black, fitted, no tool;
+  // Show Original and Before / After still work. The browser's own full screen where it has one
+  // (not on iPhone: the page fills the window there).
+  setFullscreen(on) {
+    on = !!on;
+    if (on === !!this.ui.fullscreen || (on && !this.state?.photo)) return;
+    this.stage.resetZoom();
+    document.body.classList.toggle('fullview', on);
+    $('fullBar').hidden = !on;
+    this.setUi({ fullscreen: on, tool: on ? '' : this.ui.tool, showOriginal: false });
+    const de = document.documentElement;
+    try {
+      if (on && de.requestFullscreen && !document.fullscreenElement) de.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+      else if (!on && document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    } catch {
+      // (no full screen here: the page fills the window)
+    }
+    if (on) this.wakeFullBar();
+  },
+
+  // The full-screen controls show while the pointer moves, and fade when it rests.
+  wakeFullBar() {
+    const bar = $('fullBar');
+    bar.classList.remove('idle');
+    clearTimeout(this.fullBarTimer);
+    this.fullBarTimer = setTimeout(() => {
+      if (!bar.matches(':hover') && !document.querySelector('.lc-menu')) bar.classList.add('idle');
+    }, 2600);
+  },
+
+  // Auto (Shift+A): LightCraft's automatic settings for the photo.
+  autoSettings() {
+    this.run('develop.auto');
+    this.toast(t('Auto settings applied'));
+  },
+
+  // A new linear or radial gradient mask (L, R), as its Masking tile makes one.
+  newMask(kind) {
+    if (this.ui.panel !== 'masking') this.setUi({ panel: 'masking', tool: '' });
+    Masking.createMask(this, kind);
+  },
+
+  // The keys of shortcut `id` (SHORTCUTS), and `label` (translated) with them, for a tooltip.
+  keysOf(id) {
+    return SHORTCUTS[id]?.[0];
+  },
+  tip(label, id) {
+    return withKeys(t(label), this.keysOf(id));
+  },
+
+  // Show Original as a switch (a tap on a touch screen, or the button from the keyboard): on until
+  // the next tap, or until the photo is edited meanwhile (then the edit shows again).
+  toggleOriginal() {
+    const on = !this.ui.showOriginal;
+    this.originalOf = on ? editKey(this.state) : null;
+    this.setUi({ showOriginal: on });
+  },
+
+  // Whether mask `m`'s overlay shows: always while Show Overlay (O) is on, else while the mask
+  // changes nothing yet (`overlay_shown` in panels/detail.rs).
+  maskOverlayShown(m) {
+    return this.ui.maskOverlayOn || !(this.state?.tools?.maskSettings || []).includes(m.id);
   },
 
   toast(msg, ms = 3200) {
@@ -229,8 +304,7 @@ function renderStrip() {
       const p = PANELS[id];
       const b = el('button', 'strip-btn');
       b.type = 'button';
-      b.title = t(p.tip);
-      b.setAttribute('aria-label', t(p.tip));
+      setTip(b, t(p.tip), app.keysOf(p.shortcut), { name: true });
       b.setAttribute('aria-pressed', String(app.ui.panel === id));
       b.dataset.panel = id;
       b.disabled = !has;
@@ -243,7 +317,7 @@ function renderStrip() {
 
 // ------------------------------------------------------------------ bars
 
-const LAYOUTS = [['single', 'Off'], ['sideBySide', 'Side by Side'], ['topBottom', 'Top / Bottom'], ['split', 'Split'], ['splitTopBottom', 'Split Top / Bottom']];
+const LAYOUTS = [['single', 'Off'], ['sideBySide', 'Side by Side', 'sideBySide'], ['topBottom', 'Top / Bottom', 'topBottom'], ['split', 'Split', 'split'], ['splitTopBottom', 'Split Top / Bottom', 'splitTopBottom']];
 
 function renderBars() {
   const s = app.state;
@@ -254,10 +328,17 @@ function renderBars() {
   $('exportBtn').disabled = !has;
   $('originalBtn').disabled = !has;
   $('originalBtn').setAttribute('aria-pressed', String(app.ui.showOriginal));
-  const sel = $('layoutSel');
-  sel.disabled = !has;
-  sel.value = app.ui.beforeAfter;
+  for (const id of ['layoutDrop', 'fullLayoutDrop']) {
+    const layout = $(id).querySelector('.lc-dropdown');
+    layout.setValue(app.ui.beforeAfter);
+    layout.querySelector('button').disabled = !has;
+  }
+  $('fullBtn').disabled = !has;
+  $('fullOriginalBtn').setAttribute('aria-pressed', String(app.ui.showOriginal));
   $('zoomBtn').disabled = !has;
+  renderCopyPaste(app);
+  const clip = !!s?.tools?.clipboard;
+  setTip($('copyBtn'), t(clip ? 'Paste Edit Settings' : 'Copy Edit Settings'), app.keysOf(clip ? 'paste' : 'copy'));
   $('zoomBtn').textContent = app.stage?.zoom > 1.001 ? `${Math.round(app.stage.zoom * 100)}%` : t('Fit');
 }
 
@@ -266,16 +347,35 @@ function buildBars() {
   $('undoBtn').innerHTML = svg('undo', 20);
   $('redoBtn').innerHTML = svg('redo', 20);
   $('exportBtn').innerHTML = `${svg('export', 18)}<span>${t('Export')}</span>`;
+  if (touchFirst() || appleMobile()) $('exportBtn').title = t('Long press for export options');
   $('originalBtn').innerHTML = `${svg('original', 18)}<span>${t('Show Original')}</span>`;
-  for (const [id, label] of [['undoBtn', 'Undo'], ['redoBtn', 'Redo']]) {
-    $(id).title = t(label);
-    $(id).setAttribute('aria-label', t(label));
+  $('copyGearBtn').innerHTML = svg('gear', 16);
+  setTip($('copyGearBtn'), t('Choose Edit Settings to Copy…'), app.keysOf('copyChoose'), { name: true });
+  $('filmBtn').innerHTML = svg('filmstrip', 18);
+  setTip($('filmBtn'), t('Filmstrip'), app.keysOf('filmstrip'), { name: true });
+  $('filmBtn').addEventListener('click', () => app.setUi({ filmstrip: !app.ui.filmstrip }));
+  setTip($('openBtn'), t('Open'), app.keysOf('open'));
+  setTip($('undoBtn'), t('Undo'), app.keysOf('undo'), { name: true });
+  setTip($('redoBtn'), t('Redo'), app.keysOf('redo'), { name: true });
+  setTip($('originalBtn'), t('Show Original'), app.keysOf('showOriginal'));
+  setTip($('zoomBtn'), t('Toggle Zoom'), app.keysOf('zoom'));
+  for (const id of ['layoutDrop', 'fullLayoutDrop']) {
+    const items = LAYOUTS.map(([k, l, sc]) => [k, `${t('Before/After')}: ${t(l)}`, false, sc && !touchOnly() ? keyText(app.keysOf(sc)) : '']);
+    const layout = dropdown(items, app.ui.beforeAfter, (v) => app.setUi({ beforeAfter: v }), { title: t('Before/After'), icon: 'compare' });
+    $(id).replaceChildren(layout);
   }
-  $('originalBtn').title = `${t('Show Original')} (\\)`;
-  const sel = $('layoutSel');
-  for (const [k, l] of LAYOUTS) sel.append(new Option(`${t('Before/After')}: ${t(l)}`, k));
-  sel.title = `${t('Before/After')} (Y)`;
-  sel.addEventListener('change', () => app.setUi({ beforeAfter: sel.value }));
+  $('fullBtn').innerHTML = svg('fullscreen', 18);
+  setTip($('fullBtn'), t('Full Screen Preview'), app.keysOf('fullscreen'), { name: true });
+  $('fullBtn').addEventListener('click', () => app.setFullscreen(true));
+  $('fullOriginalBtn').innerHTML = `${svg('original', 18)}<span>${t('Show Original')}</span>`;
+  setTip($('fullOriginalBtn'), t('Show Original'), app.keysOf('showOriginal'));
+  $('fullExitBtn').innerHTML = svg('close', 18);
+  setTip($('fullExitBtn'), t('Exit Full Screen'), ['Esc', ...[].concat(app.keysOf('fullscreen'))], { name: true });
+  $('fullExitBtn').addEventListener('click', () => app.setFullscreen(false));
+  document.addEventListener('fullscreenchange', () => {
+    if (!document.fullscreenElement && app.ui.fullscreen) app.setFullscreen(false);
+  });
+  for (const type of ['pointermove', 'pointerdown']) $('stage').addEventListener(type, () => app.ui.fullscreen && app.wakeFullBar());
   $('zoomBtn').addEventListener('click', () => {
     if (app.stage.zoom > 1.001) app.stage.setZoom(1);
     else app.stage.setZoom(app.stage.zoom * 2);
@@ -284,17 +384,30 @@ function buildBars() {
 
   $('openBtn').addEventListener('click', pickFile);
   $('emptyOpenBtn').addEventListener('click', pickFile);
-  $('fileInput').addEventListener('change', (e) => openFile(e.target.files?.[0]));
+  $('fileInput').addEventListener('change', (e) => openFiles([...(e.target.files || [])]));
   $('undoBtn').addEventListener('click', () => app.run('edit.undo'));
   $('redoBtn').addEventListener('click', () => app.run('edit.redo'));
-  const orig = $('originalBtn');
-  orig.addEventListener('pointerdown', (e) => {
-    orig.setPointerCapture(e.pointerId);
-    app.setUi({ showOriginal: true });
-  });
-  orig.addEventListener('pointerup', () => app.setUi({ showOriginal: false }));
-  orig.addEventListener('pointercancel', () => app.setUi({ showOriginal: false }));
-  orig.addEventListener('contextmenu', (e) => e.preventDefault());
+  // Show Original: while held with a mouse (or `\\`); on a touch screen a tap shows the original
+  // and the next tap the edit again (as does an edit made meanwhile: `toggleOriginal`)
+  for (const orig of [$('originalBtn'), $('fullOriginalBtn')]) {
+    let touch = false;
+    orig.addEventListener('pointerdown', (e) => {
+      touch = e.pointerType === 'touch';
+      if (touch) return;
+      orig.setPointerCapture(e.pointerId);
+      app.originalOf = null;
+      app.setUi({ showOriginal: true });
+    });
+    const release = () => !touch && app.originalOf == null && app.setUi({ showOriginal: false });
+    orig.addEventListener('pointerup', release);
+    orig.addEventListener('pointercancel', release);
+    // a tap, or Return / Space on the focused button
+    orig.addEventListener('click', (e) => {
+      if (touch || e.detail === 0) app.toggleOriginal();
+      touch = false;
+    });
+    orig.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
   $('exportBtn').addEventListener('click', openExport);
 }
 
@@ -351,24 +464,28 @@ function busy(text) {
   $('busyText').textContent = text || '';
 }
 
-let openFileRef = null;
+// The files opened this visit (their bytes go to the worker; kept here to reopen after a crash).
+let visitFiles = [];
 const crashedOn = new WeakSet();
-async function openFile(file, { browser = false } = {}) {
-  if (!file || !app.catalog) return;
-  openFileRef = file;
+async function openFiles(files, { browser = false } = {}) {
+  files = files.filter(Boolean);
+  if (!files.length || !app.catalog) return;
   busy(t('Opening the photo…'));
   try {
-    const bytes = await file.arrayBuffer();
-    const { state, decodedBy } = await app.engine.open(file.name, bytes, { browser });
+    const list = await Promise.all(files.map(async (f) => ({ name: f.name, bytes: await f.arrayBuffer() })));
+    const r = await app.engine.open(list, { browser });
+    for (const f of files) if (!visitFiles.includes(f)) visitFiles.push(f);
     app.stage.resetZoom();
-    applyState(state);
+    applyState(r.state);
     $('empty').hidden = true;
-    app.decodedBy = decodedBy;
-    if (decodedBy === 'browser') app.toast(t('Decoded by the browser (8 bits per channel): LightCraft can’t read this format in the browser.'), 6000);
-    // a photo opened before comes back from the stored library as it was left
-    if ((state.history?.history || []).length || (state.history?.versions || []).length) app.toast(t('Restored your last edit of this photo.'));
+    app.decodedBy = { ...app.decodedBy, ...r.decodedBy };
+    if (Object.values(r.decodedBy || {}).includes('browser')) app.toast(t('Decoded by the browser (8 bits per channel): LightCraft can’t read this format in the browser.'), 6000);
+    else if ((r.state.history?.history || []).length || (r.state.history?.versions || []).length) app.toast(t('Restored your last edit of this photo.'));
+    for (const f of r.failed || []) app.toast(`${t('Could not open this file')}: ${f.name}: ${f.message}`, 6000);
     app.setUi({ panel: app.ui.panel, tool: '' });
     app.stage.relayout();
+    // the library is kept in this browser: ask it not to clear the storage when space runs short
+    if (app.engine.storage?.stored) navigator.storage?.persist?.().catch(() => {});
   } catch (e) {
     app.toast(`${t('Could not open this file')}: ${e.message || e}`, 6000);
     if (!app.state?.photo) $('empty').hidden = false;
@@ -377,50 +494,163 @@ async function openFile(file, { browser = false } = {}) {
   }
 }
 
-const editKey = (f) => `pcg:edit:${f.name}:${f.size}:${f.lastModified}`;
-function loadEdit(file) {
-  try {
-    return JSON.parse(localStorage.getItem(editKey(file)) || 'null');
-  } catch {
-    return null;
-  }
-}
-let saveTimer = 0;
-function saveEdit() {
-  if (!openFileRef || !app.state?.settings) return;
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try {
-      const key = editKey(openFileRef);
-      const index = JSON.parse(localStorage.getItem('pcg:edits') || '[]').filter((k) => k !== key);
-      index.push(key);
-      while (index.length > 30) localStorage.removeItem(index.shift());
-      localStorage.setItem(key, JSON.stringify(app.state.settings));
-      localStorage.setItem('pcg:edits', JSON.stringify(index));
-    } catch {
-      // storage full or blocked: edits just aren't remembered
-    }
-  }, 800);
+// Delete the library kept in this browser (every stored edit, history and version), then start over.
+app.clearStorage = async () => {
+  if (!confirm(t('Delete every edit, history step and version stored in this browser? The photo files are not affected.'))) return;
+  await app.engine.clearStorage();
+  location.reload();
+};
+
+// What the photo's edit is: Show Original switched on stays on until this changes.
+function editKey(state) {
+  return JSON.stringify([state?.photo?.id, state?.settings]);
 }
 
 function applyState(state) {
   app.state = state;
+  if (app.ui.showOriginal && app.originalOf != null && editKey(state) !== app.originalOf) {
+    app.originalOf = null;
+    app.ui = { ...app.ui, showOriginal: false };
+    app.stage.relayout();
+  }
   document.title = state?.photo ? `${state.photo.name} — Photo Grading` : 'Photo Grading';
   renderPanel();
   renderStrip();
   renderBars();
+  app.film.render(state);
   app.stage.draw();
 }
 
 // ------------------------------------------------------------------ export
 
+// Phones and tablets export at once with the last settings (JPEG, full size, at first) and
+// hand the file to the system: on iPhone and iPad the share sheet, whose Save Image puts it in
+// Photos (a download there only reaches Files). A long press on Export opens the options.
+const touchFirst = () => matchMedia('(pointer: coarse)').matches && !matchMedia('(pointer: fine)').matches;
+const appleMobile = () => /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const EXPORT_DEFAULTS = { format: 'jpeg', quality: 90, size: 0 };
+
+function exportPrefs() {
+  try {
+    return { ...EXPORT_DEFAULTS, ...JSON.parse(localStorage.getItem('pcg:export') || '{}') };
+  } catch {
+    return { ...EXPORT_DEFAULTS };
+  }
+}
+
+function exportOptions(p) {
+  const o = { format: p.format, quality: p.quality };
+  if (p.size) o.resize = { mode: 'longEdge', value: p.size, dontEnlarge: true };
+  return o;
+}
+
 let exported = null;
+let longPressed = false;
+
 function openExport() {
   if (!app.state?.photo) return;
+  if (longPressed) {
+    longPressed = false;
+    return;
+  }
+  if (touchFirst() || appleMobile()) quickExport();
+  else showExportOptions();
+}
+
+function showExportOptions() {
+  const p = exportPrefs();
+  $('exFormat').value = p.format;
+  $('exQuality').value = p.quality;
+  $('exQualityOut').value = p.quality;
+  $('exSize').value = String(p.size);
+  $('exQualityField').hidden = p.format === 'png';
+  $('exFields').hidden = false;
+  $('exFile').hidden = true;
   $('exActions').hidden = false;
   $('exDone').hidden = true;
+  $('exTitle').textContent = t('Export');
   exported = null;
-  $('exportDialog').showModal();
+  if (!$('exportDialog').open) $('exportDialog').showModal();
+}
+
+// Render the file in the worker; `{blob, name, file}`.
+async function makeExport(prefs) {
+  busy(t('Exporting…'));
+  try {
+    const m = await app.engine.export(exportOptions(prefs));
+    const stem = (app.state.photo.name || 'photo').replace(/\.[^.]+$/, '');
+    const ext = (m.fileName.match(/\.[^.]+$/) || ['.jpg'])[0];
+    const name = `${stem}-edit${ext}`;
+    const blob = new Blob([m.bytes], { type: m.mime });
+    return { blob, name, file: new File([blob], name, { type: m.mime }) };
+  } finally {
+    busy('');
+  }
+}
+
+async function quickExport() {
+  try {
+    exported = await makeExport(exportPrefs());
+  } catch (err) {
+    app.toast(`${t('Export failed')}: ${err.message || err}`, 6000);
+    return;
+  }
+  if (appleMobile() && canShare(exported)) {
+    // the share sheet needs a tap close to it: when the export took too long, offer one
+    const r = await share(exported);
+    if (r === 'blocked') showExportDone();
+  } else {
+    download(exported);
+    app.toast(t('Saved to Downloads'));
+  }
+}
+
+function canShare(x) {
+  try {
+    return !!navigator.canShare?.({ files: [x.file] });
+  } catch {
+    return false;
+  }
+}
+
+// 'shared', 'cancelled', 'blocked' (no tap to go with it) or 'failed'
+async function share(x) {
+  try {
+    await navigator.share({ files: [x.file] });
+    return 'shared';
+  } catch (e) {
+    if (e?.name === 'AbortError') return 'cancelled';
+    if (e?.name === 'NotAllowedError') return 'blocked';
+    return 'failed';
+  }
+}
+
+function download(x) {
+  const url = URL.createObjectURL(x.blob);
+  const a = el('a');
+  a.href = url;
+  a.download = x.name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30000);
+}
+
+// The file is ready: Save (share sheet) or Download.
+function showExportDone() {
+  $('exTitle').textContent = t('Export ready');
+  $('exFields').hidden = true;
+  $('exFile').hidden = false;
+  const n = exported.blob.size;
+  $('exFile').textContent = `${exported.name} · ${n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`}`;
+  $('exActions').hidden = true;
+  $('exDone').hidden = false;
+  const shareable = canShare(exported);
+  $('exShare').hidden = !shareable;
+  $('exShare').textContent = appleMobile() ? t('Save to Photos…') : t('Share…');
+  $('exShare').classList.toggle('primary', shareable);
+  $('exDownload').classList.toggle('primary', !shareable);
+  if (!$('exportDialog').open) $('exportDialog').showModal();
 }
 
 function wireExport() {
@@ -430,87 +660,183 @@ function wireExport() {
   $('exportForm').addEventListener('submit', async (e) => {
     if (e.submitter?.value !== 'go') return;
     e.preventDefault();
-    const options = { format: $('exFormat').value, quality: Number($('exQuality').value) };
-    const size = Number($('exSize').value);
-    if (size) options.resize = { mode: 'longEdge', value: size, dontEnlarge: true };
-    $('exActions').hidden = true;
-    busy(t('Exporting…'));
+    const prefs = { format: $('exFormat').value, quality: Number($('exQuality').value), size: Number($('exSize').value) };
     try {
-      const m = await app.engine.export(options);
-      const stem = (app.state.photo.name || 'photo').replace(/\.[^.]+$/, '');
-      const ext = (m.fileName.match(/\.[^.]+$/) || ['.jpg'])[0];
-      const name = `${stem}-edit${ext}`;
-      const blob = new Blob([m.bytes], { type: m.mime });
-      exported = { blob, name, file: new File([blob], name, { type: m.mime }) };
-      $('exShare').hidden = !navigator.canShare?.({ files: [exported.file] });
-      $('exDone').hidden = false;
+      localStorage.setItem('pcg:export', JSON.stringify(prefs));
+    } catch {
+      // (remembered for this visit only)
+    }
+    $('exActions').hidden = true;
+    try {
+      exported = await makeExport(prefs);
+      if (touchFirst() || appleMobile()) showExportDone();
+      else {
+        download(exported);
+        $('exportDialog').close();
+      }
     } catch (err) {
       $('exActions').hidden = false;
       app.toast(`${t('Export failed')}: ${err.message || err}`, 6000);
-    } finally {
-      busy('');
     }
   });
   $('exDownload').addEventListener('click', () => {
     if (!exported) return;
-    const url = URL.createObjectURL(exported.blob);
-    const a = el('a');
-    a.href = url;
-    a.download = exported.name;
-    document.body.append(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    download(exported);
     $('exportDialog').close();
   });
   $('exShare').addEventListener('click', async () => {
-    try {
-      await navigator.share({ files: [exported.file] });
-      $('exportDialog').close();
-    } catch (e) {
-      if (e?.name !== 'AbortError') $('exDownload').click();
-    }
+    if (!exported) return;
+    const r = await share(exported);
+    if (r === 'shared') $('exportDialog').close();
+    else if (r === 'failed' || r === 'blocked') $('exDownload').click();
   });
+  // a long press on Export: the export options (format, quality, size)
+  const btn = $('exportBtn');
+  let timer = 0;
+  btn.addEventListener('pointerdown', () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      longPressed = true;
+      showExportOptions();
+    }, 550);
+  });
+  for (const type of ['pointerup', 'pointerleave', 'pointercancel']) btn.addEventListener(type, () => clearTimeout(timer));
+  btn.addEventListener('contextmenu', (e) => e.preventDefault());
 }
 
 // ------------------------------------------------------------------ keyboard, drop, paste
 
+// [ and ] resize the brush (the Masking brush, or the Remove brush), ⇧[ and ⇧] change its
+// feather (`brush.smaller` … in menus/run.rs).
+function resizeBrush(k, df) {
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  if (app.ui.panel === 'remove') {
+    app.setUi({ removeSize: clamp(app.ui.removeSize * k, 0.001, 0.25), removeFeather: clamp(app.ui.removeFeather + df, 0, 100) });
+  } else {
+    const b = app.ui.brush;
+    app.setUi({ brush: { ...b, size: clamp(b.size * k, 0.002, 0.5), feather: clamp(b.feather + df, 0, 100) } });
+  }
+}
+
+// LightCraft's shortcuts for what this page does (`menus/ui_commands.rs` and the engine's command
+// specs): id → [keys, when, run]. The tooltips name the same keys (`app.tip`, `app.keysOf`).
+const has = () => !!app.state?.photo;
+const editing = () => has() && !app.ui.fullscreen;
+const inPanel = (...ids) => () => editing() && ids.includes(app.ui.panel);
+const notOnSlider = () => !document.activeElement?.closest?.('input, [role=slider], .lc-slider');
+const togglePanel = (id) => () => app.setUi({ panel: app.ui.panel === id && id !== 'edit' ? 'edit' : id, tool: '' });
+const layout = (k) => () => app.setUi({ beforeAfter: app.ui.beforeAfter === k ? 'single' : k });
+const next = (list, cur) => list[(list.indexOf(cur) + 1) % list.length];
+const step = (d) => {
+  const ids = app.film.order;
+  const i = ids.indexOf(app.state.photo.id) + d;
+  if (i >= 0 && i < ids.length) app.film.select(ids[i], 'replace');
+};
+const zoomBy = (k) => app.stage.setZoom(app.stage.zoom * k);
+const SHORTCUTS = {
+  open: ['Cmd+O', () => true, () => pickFile()],
+  undo: ['Cmd+Z', has, () => app.run('edit.undo')],
+  redo: [MAC ? 'Cmd+Shift+Z' : ['Cmd+Shift+Z', 'Cmd+Y'], has, () => app.run('edit.redo')],
+  // (⌘C copies text instead while some is selected; ⌘V opens an image on the clipboard instead: the paste event)
+  copy: ['Cmd+C', () => has() && !String(getSelection?.() || ''), () => app.copyAll()],
+  paste: ['Cmd+V', has, null],
+  copyChoose: ['Cmd+Shift+C', has, () => app.copySettings()],
+  pasteSelected: ['Cmd+Shift+V', () => has() && app.state.tools?.clipboard, () => app.pasteSettings()],
+  selectAll: ['Cmd+A', has, () => app.film.selectAll()],
+  filmstrip: ['/', has, () => app.setUi({ filmstrip: !app.ui.filmstrip })],
+  previous: ['Left', () => has() && notOnSlider(), () => step(-1)],
+  next: ['Right', () => has() && notOnSlider(), () => step(1)],
+  showOriginal: ['\\', has, null],
+  sideBySide: ['Y', has, layout('sideBySide')],
+  split: ['Shift+Y', has, layout('split')],
+  topBottom: ['Alt+Y', has, layout('topBottom')],
+  splitTopBottom: ['Alt+Shift+Y', has, layout('splitTopBottom')],
+  fullscreen: ['F', has, () => app.setFullscreen(!app.ui.fullscreen)],
+  zoom: ['Z', has, () => $('zoomBtn').click()],
+  zoomFit: ['Cmd+0', has, () => app.stage.setZoom(1)],
+  zoomIn: ['Cmd+=', has, () => zoomBy(1.5)],
+  zoomOut: ['Cmd+-', has, () => zoomBy(1 / 1.5)],
+  edit: ['E', editing, togglePanel('edit')],
+  crop: ['C', editing, togglePanel('crop')],
+  remove: ['H', editing, togglePanel('remove')],
+  masking: ['M', editing, togglePanel('masking')],
+  versions: ['Shift+V', editing, togglePanel('versions')],
+  auto: ['Shift+A', editing, () => app.autoSettings()],
+  bw: ['V', editing, () => app.run('develop.treatment', {})],
+  reset: ['Cmd+Shift+R', editing, () => app.run('develop.reset', {})],
+  wbPicker: ['W', editing, () => app.setUi({ panel: 'edit', tool: app.ui.tool === 'wbPicker' ? '' : 'wbPicker' })],
+  done: ['Enter', inPanel('crop'), () => app.setUi({ panel: 'edit', tool: '' })],
+  swapAspect: ['X', inPanel('crop'), () => app.run('crop.rotateAspect')],
+  lockAspect: ['A', inPanel('crop'), () => app.run('crop.aspect', { aspect: 'toggle' })],
+  cropOverlay: ['Shift+O', inPanel('crop'), () => app.setUi({ cropOverlay: next(Crop.OVERLAYS.map(([k]) => k), app.ui.cropOverlay) })],
+  resetCrop: ['Cmd+Alt+R', inPanel('crop'), () => app.run('crop.reset')],
+  visualizeSpots: ['A', inPanel('remove'), () => app.setUi({ visualizeSpots: !app.ui.visualizeSpots }, { render: true })],
+  deleteSpot: ['Delete', () => inPanel('remove')() && app.state.tools.activeSpot != null, () => app.run('spot.delete')],
+  deleteMask: ['Delete', () => inPanel('masking')() && app.state.tools.activeMask != null, () => app.run('mask.delete', { id: app.state.tools.activeMask })],
+  toolOverlay: ['Shift+H', inPanel('remove', 'masking'), () => app.setUi({ toolOverlay: next(['auto', 'always', 'selected', 'never'], app.ui.toolOverlay) })],
+  maskOverlay: ['O', inPanel('masking'), () => app.setUi({ maskOverlayOn: !app.ui.maskOverlayOn }, { render: true })],
+  brush: ['B', editing, () => app.setUi({ panel: 'masking', tool: 'brush', brush: { ...app.ui.brush, erase: false } })],
+  linear: ['L', editing, () => app.newMask('linear')],
+  radial: ['R', editing, () => app.newMask('radial')],
+  brushSmaller: ['[', inPanel('remove', 'masking'), () => resizeBrush(1 / 1.2, 0)],
+  brushLarger: [']', inPanel('remove', 'masking'), () => resizeBrush(1.2, 0)],
+  featherLess: ['Shift+[', inPanel('remove', 'masking'), () => resizeBrush(1, -10)],
+  featherMore: ['Shift+]', inPanel('remove', 'masking'), () => resizeBrush(1, 10)],
+  createVersion: ['Cmd+Shift+S', editing, () => History.createVersion(app)],
+};
+
 function wireInput() {
+  let pendingPaste = 0;
   document.addEventListener('keydown', (e) => {
-    const typing = e.target.closest?.('input:not([type=range]):not([type=checkbox]), select, textarea, dialog');
-    const mod = e.metaKey || e.ctrlKey;
-    if (mod && e.key.toLowerCase() === 'o') {
+    const typing = e.target.closest?.('input:not([type=range]):not([type=checkbox]), select, textarea, dialog, .lc-menu');
+    if (matches(e, 'Cmd+O')) {
       e.preventDefault();
       pickFile();
       return;
     }
     if (typing || !app.state?.photo) return;
-    const k = e.key.toLowerCase();
-    if (mod && k === 'z') {
-      e.preventDefault();
-      app.run(e.shiftKey ? 'edit.redo' : 'edit.undo');
-    } else if (mod && k === 'y') {
-      e.preventDefault();
-      app.run('edit.redo');
-    } else if (e.key === '\\' && !e.repeat) app.setUi({ showOriginal: true });
-    else if (e.key === ' ') app.keys.space = true;
-    else if (e.key === 'Escape') {
-      // Esc puts the picked tool down, then closes a tool panel
-      if (app.ui.tool) app.setUi({ tool: '' });
-      else if (app.ui.panel !== 'edit') app.setUi({ panel: 'edit' });
+    if (e.key === ' ') {
+      app.keys.space = true;
+      return;
     }
-    else if (!mod && k === 'y' && !e.shiftKey) app.setUi({ beforeAfter: app.ui.beforeAfter === 'single' ? 'sideBySide' : 'single' });
-    else if (!mod && k === 'y' && e.shiftKey) app.setUi({ beforeAfter: app.ui.beforeAfter === 'split' ? 'single' : 'split' });
-    else if (!mod && k === 'v' && e.shiftKey) app.setUi({ panel: 'versions', tool: '' });
-    else if (!mod && k === 'w' && app.ui.panel === 'edit') app.setUi({ tool: app.ui.tool === 'wbPicker' ? '' : 'wbPicker' });
-    else if (!mod && !e.shiftKey && !e.altKey) {
-      const id = Object.keys(PANELS).find((p) => PANELS[p].key === k);
-      if (id) app.setUi({ panel: app.ui.panel === id && id !== 'edit' ? 'edit' : id, tool: '' });
+    if (e.key === 'Escape') {
+      // Esc leaves full screen, puts the picked tool down, then closes a tool panel
+      if (app.ui.fullscreen) app.setFullscreen(false);
+      else if (app.ui.tool) app.setUi({ tool: '' });
+      else if (app.ui.panel !== 'edit') app.setUi({ panel: 'edit' });
+      return;
+    }
+    // Show Original while \ is held
+    if (matches(e, '\\')) {
+      if (!e.repeat) {
+        app.originalOf = null;
+        app.setUi({ showOriginal: true });
+      }
+      return;
+    }
+    // ⌘V: the paste event comes first; an image on the clipboard opens, else the copied settings paste
+    if (matches(e, 'Cmd+V')) {
+      clearTimeout(pendingPaste);
+      if (app.state.tools?.clipboard) pendingPaste = setTimeout(() => app.pasteSettings(), 80);
+      return;
+    }
+    for (const [keys, when, run] of Object.values(SHORTCUTS)) {
+      if (!run || ![].concat(keys).some((k) => matches(e, k)) || !when()) continue;
+      e.preventDefault();
+      run();
+      return;
     }
   });
   document.addEventListener('keyup', (e) => {
-    if (e.key === '\\') app.setUi({ showOriginal: false });
+    if (e.code === 'Backslash' && app.originalOf == null && app.ui.showOriginal) app.setUi({ showOriginal: false });
     if (e.key === ' ') app.keys.space = false;
+  });
+  document.addEventListener('paste', (e) => {
+    const fs = [...(e.clipboardData?.files ?? [])].filter((x) => x.type.startsWith('image/'));
+    if (!fs.length) return;
+    clearTimeout(pendingPaste);
+    e.preventDefault();
+    openFiles(fs);
   });
   let depth = 0;
   const stage = $('stage');
@@ -531,11 +857,7 @@ function wireInput() {
     e.preventDefault();
     depth = 0;
     stage.classList.remove('dragging');
-    openFile(e.dataTransfer?.files?.[0]);
-  });
-  document.addEventListener('paste', (e) => {
-    const f = [...(e.clipboardData?.files ?? [])].find((x) => x.type.startsWith('image/'));
-    if (f) openFile(f);
+    openFiles([...(e.dataTransfer?.files || [])]);
   });
 }
 
@@ -548,14 +870,20 @@ async function start() {
   buildBars();
   wireExport();
   wireInput();
+  wireTooltips();
   app.tools = new Tools(app);
   app.stage = new Stage(app, $('stage'));
+  app.film = new Film(app);
+  wireCopyPaste(app);
   app.engine = new Engine({
     build: BUILD,
-    views: () => app.stage.views(),
+    views: () => [...app.stage.views(), ...app.film.views()],
     onState: (s) => applyState(s),
     onFrames: (frames) => {
-      app.stage.onFrames(frames);
+      const thumbs = frames.filter((f) => f.key.startsWith('thumb:'));
+      thumbs.forEach((f) => app.film.onFrame(f));
+      const views = frames.filter((f) => !f.key.startsWith('thumb:'));
+      if (views.length) app.stage.onFrames(views);
       renderBars();
     },
     onError: (msg) => app.toast(String(msg), 5000),
@@ -563,11 +891,13 @@ async function start() {
       console.error(msg);
       app.toast(t('The editor stopped unexpectedly and was restarted.'), 6000);
       await app.engine.start();
-      // reopen the photo once (a decoder that took the editor down: with the browser's decoder);
-      // a photo that takes it down again stays closed
-      const again = openFileRef && !crashedOn.has(openFileRef);
-      if (openFileRef) crashedOn.add(openFileRef);
-      if (again) openFile(openFileRef, { browser: /during open/.test(String(msg)) });
+      // reopen this visit's photos once (a decoder that took the editor down: with the browser's
+      // decoder); photos that take it down again stay closed
+      const again = visitFiles.filter((f) => !crashedOn.has(f));
+      visitFiles.forEach((f) => crashedOn.add(f));
+      visitFiles = [];
+      app.film.order = [];
+      if (again.length) openFiles(again, { browser: /during open/.test(String(msg)) });
       else {
         app.state = null;
         $('empty').hidden = false;
@@ -582,6 +912,7 @@ async function start() {
   try {
     app.catalog = await app.engine.start();
     for (const c of [...app.catalog.controls, ...app.catalog.indexed]) app.specs.set(c.id, c);
+    app.engine.more = () => app.film.more();
     // everything LightCraft imports (its own list), AVIF through the browser's decoder, and image/*
     // so phones offer their photo library
     $('fileInput').accept = ['image/*', 'image/heic', 'image/heif', 'image/avif', app.catalog.accept, '.avif', '.AVIF'].filter(Boolean).join(',');

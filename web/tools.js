@@ -1,29 +1,37 @@
 // The tools that work on the photo itself, as LightCraft's loupe has them
 // (`lightcraft/crates/ui-egui/src/panels/detail.rs` and `detail/{crop,retouch,masks}.rs`):
-// crop handles and rotation, the Remove brush and its spots, mask handles and the mask brush, red
-// eye ellipses, the white balance / point colour / colour range pickers, and the targeted
-// adjustment (drag up or down on the photo). Every change is a LightCraft command; a drag is one
-// undo step (`develop.beginInteraction` … `develop.endInteraction`).
+// crop handles and rotation, the Remove brush and its spots, mask pins, handles and the mask
+// brush, red eye ellipses, the white balance / point colour / colour range pickers, and the
+// targeted adjustment (drag up or down on the photo). Every change is a LightCraft command; a
+// drag is one undo step (`develop.beginInteraction` … `develop.endInteraction`).
 
 const WHITE = 'rgba(255,255,255,.95)';
 const DIM = 'rgba(255,255,255,.55)';
 const SHADOW = 'rgba(0,0,0,.45)';
-const HANDLE = 12;
+// how near (px) a handle or pin grabs: LightCraft's 10–12 with a mouse, more under a finger
+const GRAB = { mouse: 11, touch: 22 };
+// how far (px) the pointer moves before a press on a pin or handle is a drag, not a click
+const DRAG_SLOP = 3;
+// how often (ms) a stroke on a mask with settings goes to the photo while painting (`LIVE_STROKE_EVERY`)
+const LIVE_EVERY = 120;
 
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 const pt = (p) => ({ x: p.x ?? p[0], y: p.y ?? p[1] });
+const finite = (q) => Number.isFinite(q?.x) && Number.isFinite(q?.y);
 
 export class Tools {
   constructor(app) {
     this.app = app;
+    this.pointerType = 'mouse';
   }
 
   // The tool the pointer drives now, by panel and the picked tool (`app.ui.tool`).
   kind() {
-    const { panel, tool } = this.app.ui;
+    const { panel, tool, fullscreen } = this.app.ui;
+    if (fullscreen) return null;
     if (tool.startsWith('tat:')) return 'tat';
-    if (tool === 'wbPicker' || tool === 'pointColor' || tool === 'colorRange') return 'pick';
+    if (tool === 'wbPicker' || tool === 'pointColor' || (tool === 'colorRange' && panel === 'masking')) return 'pick';
     if (panel === 'crop') return 'crop';
     if (panel === 'remove') return 'remove';
     if (panel === 'masking') return 'masking';
@@ -31,8 +39,8 @@ export class Tools {
     return null;
   }
 
-  wantsDoubleClick() {
-    return this.kind() === 'crop';
+  grab() {
+    return this.pointerType === 'mouse' ? GRAB.mouse : GRAB.touch;
   }
 
   settings() {
@@ -43,9 +51,14 @@ export class Tools {
     const k = this.kind();
     if (k === 'tat') return 'ns-resize';
     if (k === 'pick' || k === 'redeye') return 'crosshair';
-    if (k === 'remove' && this.app.ui.removeMode) return 'none';
-    if (k === 'masking' && this.app.ui.tool === 'brush') return 'none';
-    if (k === 'masking' && (this.app.ui.tool === 'linear' || this.app.ui.tool === 'radial')) return 'crosshair';
+    if (k === 'remove') return this.spotAt(stage, p) ? 'grab' : this.app.ui.removeMode ? 'none' : null;
+    if (k === 'masking') {
+      this.hoverPin(stage, p);
+      if (this.app.ui.tool === 'brush') return 'none';
+      const g = this.gripAt(stage, p);
+      if (g) return g.handle === 0 ? 'grab' : 'pointer';
+      return this.bodyAt(stage, p) ? 'move' : null;
+    }
     if (k === 'crop') {
       const h = this.cropHandle(stage, p);
       if (h != null) return ['nwse-resize', 'nesw-resize', 'nwse-resize', 'nesw-resize', 'ns-resize', 'ew-resize', 'ns-resize', 'ew-resize', 'move'][h];
@@ -58,8 +71,11 @@ export class Tools {
 
   down(stage, p, e) {
     const app = this.app;
+    this.pointerType = e.pointerType || 'mouse';
     const n = stage.toNorm(p);
     if (!n) return null;
+    // the tools work on the edit (the After pane), as LightCraft's do: a press on Before only pans
+    if (!stage.onAfter(p, this.kind() === 'crop' ? this.grab() : 0)) return null;
     switch (this.kind()) {
       case 'tat': {
         app.begin('Targeted Adjustment');
@@ -72,7 +88,7 @@ export class Tools {
       case 'remove':
         return this.removeDown(stage, p, n);
       case 'masking':
-        return this.maskDown(stage, p, n, e);
+        return this.maskDown(stage, p, e);
       case 'redeye':
         return { kind: 'eye', a: p };
     }
@@ -97,9 +113,8 @@ export class Tools {
         return;
       }
       case 'crop-handle': {
-        const angle = this.settings().crop?.geometry?.angle || 0;
         const f = stage.frame();
-        const from = straight(g.from, angle, f), to = straight(n, angle, f);
+        const from = straight(g.from, g.angle, f), to = straight(n, g.angle, f);
         app.run('crop.drag', { handle: g.handle, from: [from.x, from.y], to: [to.x, to.y], start: g.start, keepRatio: !!e.shiftKey }, { slot: 'crop.drag' });
         return;
       }
@@ -108,26 +123,32 @@ export class Tools {
         const a = Math.atan2(p.y - c.y, p.x - c.x);
         const angle = Math.max(-45, Math.min(45, g.angle + ((a - g.a0) * 180) / Math.PI));
         g.shown = Math.round(angle * 100) / 100;
+        g.at = p;
         app.run('crop.straighten', { angle: g.shown }, { slot: 'crop.straighten' });
         return;
       }
-      case 'stroke': {
-        const last = stage.toScreen(g.points[g.points.length - 1]);
-        if (dist(last, p) >= Math.max(2, g.r / 4)) g.points.push(n);
+      case 'stroke':
+        if (g.mask) this.brushMove(g, stage, p, e);
+        else {
+          // a point every r/4 of movement (`spot_outline::adds_point`)
+          const last = stage.toScreen(g.points[g.points.length - 1]);
+          if (dist(last, p) >= Math.max(2, g.r / 4)) g.points.push(n);
+        }
         return;
-      }
       case 'spot-move': {
+        if (!g.began) {
+          if (dist(g.start, p) < DRAG_SLOP) return;
+          g.began = true;
+          app.begin('Edit Spot');
+        }
         const d = [n.x - g.last.x, n.y - g.last.y];
         g.last = n;
         const key = g.source ? 'moveSource' : 'move';
         app.run('spot.update', { index: g.index, [key]: d }, { slot: 'spot.move', merge: (a, b) => ({ ...b, [key]: [a[key][0] + b[key][0], a[key][1] + b[key][1]] }) });
         return;
       }
-      case 'mask-handle':
-        this.maskHandleMove(g, stage, n, e);
-        return;
-      case 'mask-new':
-        this.maskNewMove(g, stage, n);
+      case 'mask-grip':
+        this.gripMove(g, stage, p, e);
         return;
     }
   }
@@ -149,31 +170,32 @@ export class Tools {
           app.run('pointColor.pick', { x: n.x, y: n.y }).then((r) => app.setUi({ pointColor: r?.index ?? 0 }));
           app.setUi({ tool: '' });
         } else if (tool === 'colorRange') {
+          // (the colour under the pointer on the edit: the frame's own coordinates, as upstream)
           app.run('mask.sampleColor', { x: n.x, y: n.y, add: !!e.shiftKey });
         }
         return;
       }
       case 'crop-handle':
       case 'crop-rotate':
+        app.end();
+        return;
       case 'spot-move':
-      case 'mask-handle':
-        app.end();
+        if (g.began) app.end();
+        else if (app.state.tools.activeSpot !== g.index) app.run('spot.select', { index: g.index });
         return;
-      case 'mask-new':
-        app.end();
-        app.setUi({ tool: '' });
+      case 'mask-grip':
+        if (g.began) {
+          app.maskGesture = false;
+          app.end();
+        } else if (g.mask !== app.state.tools.activeMask) app.run('mask.select', { id: g.mask });
         return;
-      case 'stroke': {
-        const pts = g.points.map((q) => [q.x, q.y]);
-        if (g.mask) {
-          const b = app.ui.brush;
-          app.run('mask.brushStroke', { points: pts, size: b.size, feather: b.feather, flow: b.flow, erase: b.erase !== !!e.altKey });
-        } else {
+      case 'stroke':
+        if (g.mask) this.brushUp(g, e);
+        else {
           const u = app.ui;
-          app.run('spot.add', { mode: u.removeMode, points: pts, size: u.removeSize, feather: u.removeFeather, opacity: u.removeOpacity });
+          app.run('spot.add', { mode: u.removeMode, points: g.points.map((q) => [q.x, q.y]), size: u.removeSize, feather: u.removeFeather, opacity: u.removeOpacity });
         }
         return;
-      }
       case 'eye': {
         const { L } = stage.longUnits();
         const hx = Math.abs(p.x - g.a.x) / 2 / L, hy = Math.abs(p.y - g.a.y) / 2 / L;
@@ -189,8 +211,21 @@ export class Tools {
     }
   }
 
+  // A gesture cut short (a second finger, the pointer lost): what it changed stays, as one step.
   cancel(g) {
-    if (['tat', 'crop-handle', 'crop-rotate', 'spot-move', 'mask-handle', 'mask-new'].includes(g.kind)) this.app.end();
+    if (!g) return;
+    const app = this.app;
+    if (['tat', 'crop-handle', 'crop-rotate'].includes(g.kind)) app.end();
+    else if ((g.kind === 'spot-move' || g.kind === 'mask-grip') && g.began) app.end();
+    else if (g.kind === 'stroke' && g.mask && g.live) app.end();
+    if (g.kind === 'mask-grip' || g.kind === 'stroke') app.maskGesture = false;
+  }
+
+  // Double-click: inside the crop box applies the crop (`tool.done`), as Return does.
+  doubleClick(stage, p) {
+    if (this.kind() !== 'crop') return false;
+    if (this.insideCrop(stage, stage.toNorm(p))) this.app.setUi({ panel: 'edit', tool: '' });
+    return true;
   }
 
   // ------------------------------------------------------------------ crop
@@ -214,7 +249,7 @@ export class Tools {
   cropHandle(stage, p) {
     const cp = this.cropPoints(stage);
     if (!cp) return null;
-    const i = cp.handles.findIndex((h) => dist(h, p) < HANDLE + 2);
+    const i = cp.handles.findIndex((h) => dist(h, p) < this.grab() + 1);
     if (i >= 0) return i;
     return this.insideCrop(stage, stage.toNorm(p)) ? 8 : null;
   }
@@ -227,13 +262,13 @@ export class Tools {
     const handle = this.cropHandle(stage, p);
     if (handle != null) {
       const r = c.rect;
-      return { kind: 'crop-handle', handle, from: n, start: [r.x0, r.y0, r.x1, r.y1] };
+      return { kind: 'crop-handle', handle, from: n, angle: c.angle || 0, start: [r.x0, r.y0, r.x1, r.y1] };
     }
     const ctr = stage.toScreen({ x: 0.5, y: 0.5 });
-    return { kind: 'crop-rotate', angle: c.angle || 0, a0: Math.atan2(p.y - ctr.y, p.x - ctr.x) };
+    return { kind: 'crop-rotate', angle: c.angle || 0, shown: c.angle || 0, a0: Math.atan2(p.y - ctr.y, p.x - ctr.x), at: p };
   }
 
-  drawCrop(g, stage) {
+  drawCrop(g, stage, gesture) {
     const cp = this.cropPoints(stage);
     if (!cp) return;
     const { pts, handles } = cp;
@@ -257,7 +292,7 @@ export class Tools {
     const at = (u, v) => ({ x: pts[0].x + (pts[1].x - pts[0].x) * u + (pts[3].x - pts[0].x) * v, y: pts[0].y + (pts[1].y - pts[0].y) * u + (pts[3].y - pts[0].y) * v });
     g.strokeStyle = 'rgba(255,255,255,.55)';
     g.lineWidth = 0.8;
-    const lines = cropGuides(this.app.ui.cropOverlay);
+    const lines = cropGuides(gesture?.kind === 'crop-rotate' ? 'grid' : this.app.ui.cropOverlay);
     for (const [[u0, v0], [u1, v1]] of lines) {
       const a = at(u0, v0), b = at(u1, v1);
       g.beginPath();
@@ -272,6 +307,8 @@ export class Tools {
       g.fillRect(h.x - s / 2, h.y - 1.5, s, 3);
       g.fillRect(h.x - 1.5, h.y - s / 2, 3, s);
     });
+    // the angle next to the pointer while rotating (`angle_readout`)
+    if (gesture?.kind === 'crop-rotate' && gesture.at) label(g, gesture.at, `${gesture.shown.toFixed(2)}°`);
   }
 
   // ------------------------------------------------------------------ remove (spots)
@@ -280,28 +317,41 @@ export class Tools {
     return size * stage.longUnits().L;
   }
 
+  // Where a spot blends (`feather_band` in detail/retouch.rs): Fill outside its radius, Heal and
+  // Clone inside it.
+  spotBand(r, feather, fill) {
+    const f = Math.min(1, Math.max(0, feather / 100));
+    return fill ? [r, r * (1 + 0.3 * f)] : [r * (1 - 0.8 * f), r];
+  }
+
+  // The spot (target, or the selected spot's source) under `p`: anywhere along its stroke within
+  // its outline, the selected spot's first, then the nearest (`spot_under`).
   spotAt(stage, p) {
     const spots = this.settings().spots || [];
-    for (let i = spots.length - 1; i >= 0; i--) {
-      const s = spots[i];
-      const r = Math.max(6, this.spotRadius(stage, s.size));
-      const off = s.source_offset || { x: 0, y: 0 };
-      for (const q of s.points || []) {
-        if (dist(stage.toScreen(q), p) <= r) return { index: i, source: false };
-        if (dist(stage.toScreen({ x: q.x + off.x, y: q.y + off.y }), p) <= r) return { index: i, source: true };
+    const active = this.app.state?.tools?.activeSpot;
+    let best = null;
+    spots.forEach((s, i) => {
+      const r = Math.max(8, this.spotBand(this.spotRadius(stage, s.size), s.feather, s.mode === 'fill')[1] + 3);
+      const off = s.source_offset;
+      const bodies = [[false, s.points || []]];
+      if (off && i === active) bodies.push([true, (s.points || []).map((q) => ({ x: q.x + off.x, y: q.y + off.y }))]);
+      for (const [source, pts] of bodies) {
+        for (const q of pts) {
+          const d = dist(stage.toScreen(q), p);
+          if (d > r) continue;
+          const rank = [i === active ? 0 : 1, d];
+          if (!best || rank[0] < best.rank[0] || (rank[0] === best.rank[0] && rank[1] < best.rank[1])) best = { index: i, source, rank };
+        }
       }
-    }
-    return null;
+    });
+    return best;
   }
 
   removeDown(stage, p, n) {
     const app = this.app;
     const hit = this.spotAt(stage, p);
-    if (hit) {
-      if (app.state.tools.activeSpot !== hit.index) app.run('spot.select', { index: hit.index });
-      app.begin('Edit Spot');
-      return { kind: 'spot-move', index: hit.index, source: hit.source, last: n };
-    }
+    // a press on a spot selects it on release, or moves it if dragged
+    if (hit) return { kind: 'spot-move', index: hit.index, source: hit.source, last: n, start: p, began: false };
     if (!app.ui.removeMode) {
       if (app.state.tools.activeSpot != null) app.run('spot.select', { index: null });
       return null;
@@ -312,31 +362,40 @@ export class Tools {
   drawSpots(g, stage, gesture) {
     const spots = this.settings().spots || [];
     const active = this.app.state.tools.activeSpot;
+    const painting = gesture?.kind === 'stroke';
     spots.forEach((s, i) => {
       const r = this.spotRadius(stage, s.size);
+      const [, outer] = this.spotBand(r, s.feather, s.mode === 'fill');
       const sel = i === active;
-      const off = s.source_offset || { x: 0, y: 0 };
-      const tgt = (s.points || []).map((q) => stage.toScreen(q));
-      const src = (s.points || []).map((q) => stage.toScreen({ x: q.x + off.x, y: q.y + off.y }));
-      if (!tgt.length) return;
-      const show = sel || this.app.ui.toolOverlay === 'always' || stage.hover;
+      // the Tool Overlay: Auto shows spots while the pointer is on the photo and hides them while painting
+      const mode = this.app.ui.toolOverlay;
+      const show = sel || mode === 'always' || (mode !== 'never' && stage.hover && !painting);
       if (!show) return;
-      ring(g, tgt, r, sel ? WHITE : DIM, false);
-      if (s.mode !== 'remove' && s.mode !== 'fill') {
-        ring(g, src, r, sel ? WHITE : DIM, true);
-        if (sel) {
-          const a = tgt[0], b = src[0];
-          const d = dist(a, b) || 1;
-          g.strokeStyle = WHITE;
-          g.beginPath();
-          g.moveTo(a.x + ((b.x - a.x) / d) * r, a.y + ((b.y - a.y) / d) * r);
-          g.lineTo(b.x - ((b.x - a.x) / d) * r, b.y - ((b.y - a.y) / d) * r);
-          g.stroke();
-        }
+      const tgt = (s.points || []).map((q) => stage.toScreen(q));
+      if (!tgt.length) return;
+      if (!(gesture?.kind === 'spot-move' && gesture.index === i && gesture.began)) ring(g, tgt, outer + 3, sel ? WHITE : DIM, false);
+      const off = s.source_offset;
+      if (sel && off) {
+        const src = (s.points || []).map((q) => stage.toScreen({ x: q.x + off.x, y: q.y + off.y }));
+        ring(g, src, outer + 3, WHITE, true);
+        const a = tgt[0], b = src[0];
+        const d = dist(a, b) || 1;
+        g.strokeStyle = WHITE;
+        g.lineWidth = 1;
+        g.beginPath();
+        g.moveTo(b.x + ((a.x - b.x) / d) * outer, b.y + ((a.y - b.y) / d) * outer);
+        g.lineTo(a.x - ((a.x - b.x) / d) * outer, a.y - ((a.y - b.y) / d) * outer);
+        g.stroke();
       }
     });
-    if (gesture?.kind === 'stroke' && !gesture.mask) ring(g, gesture.points.map((q) => stage.toScreen(q)), gesture.r, WHITE, false);
-    if (this.app.ui.removeMode && stage.hover && !gesture) brushCircle(g, stage.hover, this.spotRadius(stage, this.app.ui.removeSize), this.app.ui.removeFeather);
+    if (painting) {
+      const [, outer] = this.spotBand(gesture.r, this.app.ui.removeFeather, this.app.ui.removeMode === 'fill');
+      ring(g, gesture.points.map((q) => stage.toScreen(q)), outer + 3, WHITE, false);
+    }
+    if (this.app.ui.removeMode && stage.hover && !gesture && !this.spotAt(stage, stage.hover)) {
+      const [inner, outer] = this.spotBand(this.spotRadius(stage, this.app.ui.removeSize), this.app.ui.removeFeather, this.app.ui.removeMode === 'fill');
+      brushCircles(g, stage.hover, inner, outer + 3);
+    }
   }
 
   // ------------------------------------------------------------------ red eye
@@ -378,193 +437,315 @@ export class Tools {
   }
 
   // ------------------------------------------------------------------ masks
+  //
+  // As LightCraft's `mask_overlay` (detail/masks.rs): every component of every mask has a pin
+  // (click: select its mask; drag: move the component), the selected mask's gradients have
+  // handles, a drag inside one of its radial gradients moves that, and a drag anywhere else moves
+  // its linear gradient. The brush paints into the selected mask, or a new one. A mask's
+  // coordinates are its own: on the photo before lens and perspective corrections (`on_photo`,
+  // every mask made now), else on the corrected frame.
+
+  masks() {
+    return this.settings().masks || [];
+  }
 
   activeMask() {
     const id = this.app.state?.tools?.activeMask;
-    return (this.settings().masks || []).find((m) => m.id === id) || null;
+    return this.masks().find((m) => m.id === id) || null;
   }
 
-  // A shape's handles on screen: radial 0 = centre, 1..4 = right, bottom, left, top, 5 = rotation;
-  // linear 0 = middle, 1 = start, 2 = end (the numbering of `moved_shape` in detail/masks.rs).
-  shapeHandles(stage, shape) {
+  // (no mask: a new one, which is on the photo)
+  onPhoto(m) {
+    return !m || !!m.on_photo;
+  }
+
+  mScreen(stage, n, m) {
+    return stage.maskScreen(n, this.onPhoto(m));
+  }
+
+  // A shape's handles on screen, in `moved_shape`'s numbering: radial 1..4 = right, bottom, left,
+  // top edge, 5 = rotation; linear 1 = start, 2 = end. (0 is the component's pin.)
+  shapeGrips(stage, m, shape) {
     const { lx, ly } = stage.longUnits();
     if (shape.kind === 'radial') {
-      const a = ((shape.angle || 0) * Math.PI) / 180;
-      const [s, co] = [Math.sin(a), Math.cos(a)];
-      const at = (x, y) => stage.toScreen({ x: shape.center.x + (x * co - y * s) * lx, y: shape.center.y + (x * s + y * co) * ly });
-      const hs = [stage.toScreen(shape.center), at(shape.rx, 0), at(0, shape.ry), at(-shape.rx, 0), at(0, -shape.ry), at(shape.rx + 0.08, 0)];
-      const outline = Array.from({ length: 65 }, (_, i) => {
-        const t = (i / 64) * Math.PI * 2;
-        return at(shape.rx * Math.cos(t), shape.ry * Math.sin(t));
+      const at = this.radialPoint(shape, lx, ly);
+      const s = (x, y) => this.mScreen(stage, at(x, y), m);
+      return [[1, s(shape.rx, 0)], [2, s(0, shape.ry)], [3, s(-shape.rx, 0)], [4, s(0, -shape.ry)], [5, s(shape.rx + 0.08, 0)]];
+    }
+    if (shape.kind === 'linear') return [[1, this.mScreen(stage, pt(shape.start), m)], [2, this.mScreen(stage, pt(shape.end), m)]];
+    return [];
+  }
+
+  // A point of a radial gradient: (x, y) in long-edge units along its own (turned) axes.
+  radialPoint(shape, lx, ly) {
+    const a = ((shape.angle || 0) * Math.PI) / 180;
+    const [sn, co] = [Math.sin(a), Math.cos(a)];
+    const c = pt(shape.center);
+    return (x, y) => ({ x: c.x + (x * co - y * sn) * lx, y: c.y + (x * sn + y * co) * ly });
+  }
+
+  // Everything that can be grabbed: {mask, comp, handle, q}.
+  grips(stage) {
+    const active = this.app.state?.tools?.activeMask;
+    const out = [];
+    for (const m of this.masks()) {
+      const sel = m.id === active;
+      (m.components || []).forEach((c, comp) => {
+        if (sel) for (const [handle, q] of this.shapeGrips(stage, m, c.shape)) if (finite(q)) out.push({ mask: m.id, comp, handle, q });
+        const at = componentPin(c.shape);
+        if (at && this.pinsShown()) {
+          const q = this.mScreen(stage, at, m);
+          if (finite(q)) out.push({ mask: m.id, comp, handle: 0, q, sel });
+        }
       });
-      return { handles: hs, outline };
     }
-    if (shape.kind === 'linear') {
-      const a = stage.toScreen(shape.start), b = stage.toScreen(shape.end);
-      return { handles: [mid(a, b), a, b], a, b };
+    return out;
+  }
+
+  pinsShown() {
+    // the Tool Overlay: hidden while brushing (Auto), or always (Never)
+    const mode = this.app.ui.toolOverlay;
+    return mode !== 'never' && !(mode === 'auto' && this.app.stage?.gesture?.tool?.kind === 'stroke');
+  }
+
+  // The grip under `p`: the selected mask's first, then the nearest (`grip_gestures`).
+  gripAt(stage, p) {
+    const active = this.app.state?.tools?.activeMask;
+    const r = this.grab();
+    let best = null;
+    for (const g of this.grips(stage)) {
+      const d = dist(g.q, p);
+      if (d >= r) continue;
+      const rank = [g.mask === active ? 0 : 1, d];
+      if (!best || rank[0] < best.rank[0] || (rank[0] === best.rank[0] && rank[1] < best.rank[1])) best = { ...g, rank };
     }
+    return best;
+  }
+
+  // A press on the selected mask's body: inside one of its radial gradients (that one), else
+  // anywhere when its first component is a linear gradient.
+  bodyAt(stage, p) {
+    const m = this.activeMask();
+    if (!m) return null;
+    const at = stage.maskNorm(p, this.onPhoto(m));
+    if (!at) return null;
+    const { lx, ly } = stage.longUnits();
+    const comp = (m.components || []).findIndex((c) => radialContains(c.shape, at, lx, ly));
+    if (comp >= 0) return { mask: m.id, comp, handle: 0 };
+    if (m.components?.[0]?.shape?.kind === 'linear') return { mask: m.id, comp: 0, handle: 0 };
     return null;
   }
 
-  maskDown(stage, p, n) {
+  // The pointer on a pin shows that mask's overlay (as LightCraft does).
+  hoverPin(stage, p) {
+    let id = null;
+    if (p && this.kind() === 'masking') {
+      const near = this.grips(stage).filter((g) => g.handle === 0 && dist(g.q, p) < 9);
+      const active = this.app.state?.tools?.activeMask;
+      near.sort((a, b) => (a.mask === active ? 0 : 1) - (b.mask === active ? 0 : 1) || dist(a.q, p) - dist(b.q, p));
+      id = near[0]?.mask ?? null;
+    }
+    if (id !== this.app.maskHover) {
+      this.app.maskHover = id;
+      this.app.engine.invalidate();
+    }
+  }
+
+  maskDown(stage, p, e) {
     const app = this.app;
     const m = this.activeMask();
-    const tool = app.ui.tool;
-    if (m && tool === 'brush') {
-      return { kind: 'stroke', mask: true, points: [n], r: app.ui.brush.size * stage.longUnits().L };
+    if (app.ui.tool === 'brush') {
+      const n = stage.maskNorm(p, this.onPhoto(m));
+      if (!n) return null;
+      const g = {
+        kind: 'stroke', mask: true, id: m?.id ?? null, onPhoto: this.onPhoto(m), points: [n], pressure: [],
+        r: app.ui.brush.size * stage.longUnits().L, shift: !!e.shiftKey, erase: this.erase(e), live: false, sentAt: 0,
+        // a mask whose adjustments change the photo shows them while painted; one without (or with
+        // the overlay on) shows the stroke tinted (`brush_tool`)
+        tinted: !m || app.maskOverlayShown(m),
+      };
+      this.pressure(g, e);
+      app.maskGesture = true;
+      return g;
     }
-    if (m && (tool === 'linear' || tool === 'radial')) {
-      const shape = m.components?.[0]?.shape || {};
-      app.begin(tool === 'linear' ? 'Linear Gradient' : 'Radial Gradient');
-      return { kind: 'mask-new', id: m.id, tool, from: n, shape };
-    }
-    if (m) {
-      for (const [ci, comp] of (m.components || []).entries()) {
-        const h = this.shapeHandles(stage, comp.shape);
-        if (!h) continue;
-        let i = h.handles.findIndex((q, k) => k > 0 && dist(q, p) < HANDLE);
-        if (i < 0 && dist(h.handles[0], p) < HANDLE + 4) i = 0;
-        if (i >= 0) {
-          app.begin('Edit Mask');
-          return { kind: 'mask-handle', id: m.id, component: ci, handle: i, shape: comp.shape, from: n };
-        }
-      }
-    }
-    // a pin selects its mask
-    const pin = this.maskPinAt(stage, p);
-    if (pin != null && pin !== m?.id) app.run('mask.select', { id: pin });
-    return null;
+    const grip = this.gripAt(stage, p) || this.bodyAt(stage, p);
+    if (!grip) return null;
+    const mask = this.masks().find((x) => x.id === grip.mask);
+    const shape = mask?.components?.[grip.comp]?.shape;
+    if (!shape) return null;
+    const onPhoto = this.onPhoto(mask);
+    return { kind: 'mask-grip', ...grip, shape, onPhoto, from: stage.maskNorm(p, onPhoto), start: p, began: false };
   }
 
-  maskPins(stage) {
-    return (this.settings().masks || []).map((m) => {
-      const s = m.components?.[0]?.shape;
-      let at = null;
-      if (s?.kind === 'radial') at = s.center;
-      else if (s?.kind === 'linear') at = mid(s.start, s.end);
-      else if (s?.kind === 'brush') at = s.strokes?.[0]?.points?.[0];
-      return at ? { id: m.id, q: stage.toScreen(at) } : null;
-    }).filter(Boolean);
-  }
-
-  maskPinAt(stage, p) {
-    return this.maskPins(stage).find((pin) => dist(pin.q, p) < HANDLE)?.id ?? null;
-  }
-
-  maskNewMove(g, stage, n) {
-    const { lx, ly } = stage.longUnits();
-    let shape;
-    if (g.tool === 'linear') shape = { kind: 'linear', start: g.from, end: n };
-    else {
-      const r = Math.max(0.01, Math.hypot((n.x - g.from.x) / lx, (n.y - g.from.y) / ly));
-      shape = { kind: 'radial', center: g.from, rx: r, ry: r, angle: 0, feather: g.shape.feather ?? 50, invert: g.shape.invert ?? false };
+  gripMove(g, stage, p, e) {
+    const app = this.app;
+    if (!g.began) {
+      if (dist(g.start, p) < DRAG_SLOP) return;
+      g.began = true;
+      app.maskGesture = true;
+      if (g.mask !== app.state.tools.activeMask) app.run('mask.select', { id: g.mask });
+      app.begin('Edit Mask');
     }
-    this.app.run('mask.update', { id: g.id, component: 0, shape }, { slot: 'mask.update' });
+    const n = stage.maskNorm(p, g.onPhoto);
+    if (!n || !g.from) return;
+    const shape = movedShape(g.shape, g.handle, { x: n.x - g.from.x, y: n.y - g.from.y }, n, stage.longUnits(), !!e.altKey);
+    app.run('mask.update', { id: g.mask, component: g.comp, shape }, { slot: 'mask.update' });
   }
 
-  // `moved_shape` (crates/ui-egui/src/panels/detail/masks.rs): a handle moved to `n`.
-  maskHandleMove(g, stage, n, e) {
-    const s = g.shape;
-    const d = { x: n.x - g.from.x, y: n.y - g.from.y };
-    const mv = (q) => ({ x: q.x + d.x, y: q.y + d.y });
-    let shape = s;
-    if (s.kind === 'radial') {
-      const { lx, ly } = stage.longUnits();
-      const dx = (n.x - s.center.x) / lx, dy = (n.y - s.center.y) / ly;
-      const a = ((s.angle || 0) * Math.PI) / 180;
-      const [sn, co] = [Math.sin(a), Math.cos(a)];
-      if (g.handle === 1 || g.handle === 3) {
-        const rx = Math.max(0.01, Math.abs(dx * co + dy * sn));
-        let ry = e.altKey ? s.ry * (rx / Math.max(0.01, s.rx)) : s.ry;
-        if (Math.abs(rx - ry) / Math.max(rx, ry) < 0.05) ry = rx;
-        shape = { ...s, rx, ry };
-      } else if (g.handle === 2 || g.handle === 4) {
-        const ry = Math.max(0.01, Math.abs(-dx * sn + dy * co));
-        let rx = e.altKey ? s.rx * (ry / Math.max(0.01, s.ry)) : s.rx;
-        if (Math.abs(rx - ry) / Math.max(rx, ry) < 0.05) rx = ry;
-        shape = { ...s, rx, ry };
-      } else if (g.handle === 5) {
-        shape = { ...s, angle: (Math.atan2(dy, dx) * 180) / Math.PI };
-      } else shape = { ...s, center: mv(s.center) };
-    } else if (s.kind === 'linear') {
-      if (g.handle === 1) shape = { ...s, start: n };
-      else if (g.handle === 2) shape = { ...s, end: n };
-      else shape = { ...s, start: mv(s.start), end: mv(s.end) };
+  pressure(g, e) {
+    if (this.app.ui.brush.pressure && e.pointerType === 'pen') g.pressure.push(Math.min(1, Math.max(0, e.pressure || 0)));
+  }
+
+  brushParams(g, erase) {
+    const b = this.app.ui.brush;
+    const p = { points: g.points.map((q) => [q.x, q.y]), size: b.size, feather: b.feather, flow: b.flow, erase, autoMask: !!b.autoMask };
+    if (g.pressure.length === g.points.length) p.pressure = g.pressure;
+    if (g.id != null) p.id = g.id;
+    return p;
+  }
+
+  brushMove(g, stage, p, e) {
+    const n = stage.maskNorm(p, g.onPhoto);
+    const last = g.points[g.points.length - 1];
+    // a held pointer records nothing: coverage builds by passes, not time
+    if (!n || (last && dist(stage.maskScreen(last, g.onPhoto), p) < 1)) return;
+    g.points.push(n);
+    this.pressure(g, e);
+    if (g.tinted) return;
+    // the stroke goes to the photo as it grows, so its effect shows while painting (one undo step)
+    const now = performance.now();
+    if (g.points.length < 2 || (g.live && now - g.sentAt < LIVE_EVERY)) return;
+    const app = this.app;
+    if (!g.live) app.begin('Brush');
+    const params = { ...this.brushParams(g, this.erase(e)), continue: g.live };
+    app.run('mask.brushStroke', params, { slot: 'brush.live', merge: (a, b) => ({ ...b, continue: a.continue && b.continue }) });
+    g.live = true;
+    g.sentAt = now;
+  }
+
+  erase(e) {
+    // holding ⌥ (Alt) paints with the other mode
+    return !!this.app.ui.brush.erase !== !!e.altKey;
+  }
+
+  brushUp(g, e) {
+    const app = this.app;
+    app.maskGesture = false;
+    const params = this.brushParams(g, this.erase(e));
+    if (g.live) {
+      app.run('mask.brushStroke', { ...params, continue: true }, { slot: 'brush.live', merge: (a, b) => ({ ...b, continue: a.continue && b.continue }) });
+      app.end();
+      return;
     }
-    this.app.run('mask.update', { id: g.id, component: g.component, shape }, { slot: 'mask.update' });
+    // a ⇧-click draws a straight line from where the last stroke ended
+    params.connect = g.shift && g.points.length === 1;
+    app.run('mask.brushStroke', params);
   }
 
   drawMasks(g, stage, gesture) {
     const app = this.app;
     const m = this.activeMask();
+    // a slider at work: no lines, handles or pins over the effect
     const adjusting = app.dragging && !String(app.dragging).startsWith('mask.shape');
     if (!adjusting) {
-      for (const pin of this.maskPins(stage)) {
-        g.fillStyle = pin.id === m?.id ? 'rgba(1,101,221,1)' : 'rgba(40,40,40,.8)';
-        g.strokeStyle = WHITE;
-        g.lineWidth = 1.5;
-        g.beginPath();
-        g.arc(pin.q.x, pin.q.y, 6, 0, Math.PI * 2);
-        g.fill();
-        g.stroke();
-      }
+      const { lx, ly } = stage.longUnits();
       for (const comp of m?.components || []) {
-        const h = this.shapeHandles(stage, comp.shape);
-        if (!h) continue;
-        g.strokeStyle = WHITE;
-        g.lineWidth = 1.5;
-        if (comp.shape.kind === 'radial') {
-          g.beginPath();
-          h.outline.forEach((q, i) => (i ? g.lineTo(q.x, q.y) : g.moveTo(q.x, q.y)));
-          g.stroke();
-          g.lineWidth = 1;
-          g.beginPath();
-          g.moveTo(h.handles[1].x, h.handles[1].y);
-          g.lineTo(h.handles[5].x, h.handles[5].y);
-          g.stroke();
-          h.handles.slice(1).forEach((q) => circle(g, q, 5));
-        } else {
-          // the guides at right angles through start and end
-          const { a, b } = h;
-          const len = dist(a, b) || 1;
-          const px = (-(b.y - a.y) / len) * 3000, py = ((b.x - a.x) / len) * 3000;
-          for (const [q, alpha] of [[a, 0.9], [b, 0.45]]) {
-            g.strokeStyle = `rgba(255,255,255,${alpha})`;
-            g.lineWidth = 1;
-            g.beginPath();
-            g.moveTo(q.x - px, q.y - py);
-            g.lineTo(q.x + px, q.y + py);
-            g.stroke();
+        const s = comp.shape;
+        if (s.kind === 'radial') {
+          const at = this.radialPoint(s, lx, ly);
+          const outline = Array.from({ length: 65 }, (_, i) => {
+            const t = (i / 64) * Math.PI * 2;
+            return this.mScreen(stage, at(s.rx * Math.cos(t), s.ry * Math.sin(t)), m);
+          });
+          polyline(g, outline, 'rgba(255,255,255,.9)', 1.5);
+          const grips = this.shapeGrips(stage, m, s);
+          polyline(g, [grips[0][1], grips[4][1]], 'rgba(255,255,255,.8)', 1);
+          grips.forEach(([h, q]) => finite(q) && handle(g, q, h === 5 ? 4 : 5));
+        } else if (s.kind === 'linear') {
+          const start = pt(s.start), end = pt(s.end);
+          for (const [through, alpha] of [[start, 0.9], [end, 0.45]]) {
+            for (const run of this.linearGuide(stage, m, start, end, through)) polyline(g, run, `rgba(255,255,255,${alpha})`, 1);
           }
-          circle(g, a, 5);
-          circle(g, b, 5);
+          for (const [, q] of this.shapeGrips(stage, m, s)) if (finite(q)) handle(g, q, 5);
+        }
+      }
+      if (this.pinsShown()) {
+        for (const grip of this.grips(stage).filter((x) => x.handle === 0)) {
+          g.fillStyle = grip.sel ? 'rgba(1,101,221,1)' : 'rgba(40,40,40,.85)';
+          g.strokeStyle = WHITE;
+          g.lineWidth = 1.5;
+          g.beginPath();
+          g.arc(grip.q.x, grip.q.y, 6, 0, Math.PI * 2);
+          g.fill();
+          g.stroke();
         }
       }
     }
-    if (gesture?.kind === 'stroke' && gesture.mask) {
-      g.strokeStyle = 'rgba(224,32,48,.7)';
-      g.lineWidth = gesture.r * 2;
+    if (gesture?.kind === 'stroke' && gesture.mask && gesture.tinted) {
+      const b = app.ui.brush;
+      g.save();
+      g.globalAlpha = 0.5 * Math.min(1, Math.max(0.15, b.flow / 100));
+      g.strokeStyle = gesture.erase ? 'rgba(255,255,255,1)' : 'rgb(230,30,40)';
+      g.lineWidth = gesture.r * 2 * (1 - 0.5 * (b.feather / 100));
       g.lineCap = 'round';
       g.lineJoin = 'round';
       g.beginPath();
-      gesture.points.map((q) => stage.toScreen(q)).forEach((q, i) => (i ? g.lineTo(q.x, q.y) : g.moveTo(q.x, q.y)));
-      if (gesture.points.length === 1) {
-        const q = stage.toScreen(gesture.points[0]);
-        g.lineTo(q.x + 0.1, q.y);
-      }
+      const pts = gesture.points.map((q) => stage.maskScreen(q, gesture.onPhoto)).filter(finite);
+      pts.forEach((q, i) => (i ? g.lineTo(q.x, q.y) : g.moveTo(q.x, q.y)));
+      if (pts.length === 1) g.lineTo(pts[0].x + 0.1, pts[0].y);
       g.stroke();
-      g.lineCap = 'butt';
+      g.restore();
     }
-    if (app.ui.tool === 'brush' && m && stage.hover && !gesture) brushCircle(g, stage.hover, app.ui.brush.size * stage.longUnits().L, app.ui.brush.feather);
+    if (app.ui.tool === 'brush' && stage.hover && stage.onAfter(stage.hover)) {
+      const r = app.ui.brush.size * stage.longUnits().L;
+      brushCircles(g, stage.hover, r * Math.max(0.05, 1 - app.ui.brush.feather / 100), r);
+    }
+  }
+
+  // A linear gradient's guide through `through` (its start or end), at right angles to it: a
+  // straight line, or through a lens / perspective warp, sampled (`linear_guide`).
+  linearGuide(stage, m, start, end, through) {
+    const { lx, ly } = stage.longUnits();
+    const d = [(end.x - start.x) / lx, (end.y - start.y) / ly];
+    const len = Math.hypot(d[0], d[1]);
+    if (!(len > 1e-12)) return [];
+    const perp = [(-d[1] / len) * lx, (d[0] / len) * ly];
+    if (!stage.warped(this.onPhoto(m))) {
+      const a = stage.toScreen(through), b = stage.toScreen({ x: through.x + perp[0], y: through.y + perp[1] });
+      const l = dist(a, b) || 1;
+      const k = 4000 / l;
+      return [[{ x: a.x - (b.x - a.x) * k, y: a.y - (b.y - a.y) * k }, { x: a.x + (b.x - a.x) * k, y: a.y + (b.y - a.y) * k }]];
+    }
+    const pp = perp[0] * perp[0] + perp[1] * perp[1];
+    const ts = [[0, 0], [1, 0], [0, 1], [1, 1]].map(([x, y]) => ((x - through.x) * perp[0] + (y - through.y) * perp[1]) / pp);
+    let lo = Math.min(...ts), hi = Math.max(...ts);
+    const pad = 0.1 * (hi - lo);
+    lo -= pad;
+    hi += pad;
+    const steps = Math.max(48, Math.min(256, Math.ceil((hi - lo) * 16)));
+    const runs = [];
+    let cur = [];
+    for (let i = 0; i <= steps; i++) {
+      const t = lo + ((hi - lo) * i) / steps;
+      const q = this.mScreen(stage, { x: through.x + perp[0] * t, y: through.y + perp[1] * t }, m);
+      if (finite(q)) cur.push(q);
+      else if (cur.length) {
+        if (cur.length > 1) runs.push(cur);
+        cur = [];
+      }
+    }
+    if (cur.length > 1) runs.push(cur);
+    return runs;
   }
 
   // ------------------------------------------------------------------ drawing
 
   draw(g, stage) {
+    if (this.app.ui.fullscreen) return;
     const gesture = stage.gesture?.tool;
     switch (this.app.ui.panel) {
       case 'crop':
-        this.drawCrop(g, stage);
+        this.drawCrop(g, stage, gesture);
         break;
       case 'remove':
         this.drawSpots(g, stage, gesture);
@@ -577,6 +758,62 @@ export class Tools {
         break;
     }
   }
+}
+
+// Where a mask component's pin sits (`component_pin`): a radial gradient's centre, a linear
+// one's middle, a brush's first painted point.
+function componentPin(shape) {
+  if (shape?.kind === 'radial') return pt(shape.center);
+  if (shape?.kind === 'linear') return mid(pt(shape.start), pt(shape.end));
+  if (shape?.kind === 'brush') {
+    const s = (shape.strokes || []).find((x) => !x.erase && x.points?.length);
+    return s ? pt(s.points[0]) : null;
+  }
+  return null;
+}
+
+// Whether `at` is inside a radial gradient's ellipse (feather and inversion aside).
+function radialContains(shape, at, lx, ly) {
+  if (shape?.kind !== 'radial' || !(shape.rx > 0) || !(shape.ry > 0)) return false;
+  const c = pt(shape.center);
+  const dx = (at.x - c.x) / lx, dy = (at.y - c.y) / ly;
+  const a = ((shape.angle || 0) * Math.PI) / 180;
+  const [s, co] = [Math.sin(a), Math.cos(a)];
+  const x = (dx * co + dy * s) / shape.rx, y = (-dx * s + dy * co) / shape.ry;
+  return x * x + y * y <= 1;
+}
+
+// `moved_shape` (detail/masks.rs): `shape` with grip `handle` dragged by `dn` to `at` (the mask's
+// coordinates); 0 moves the whole component.
+function movedShape(shape, handle, dn, at, { lx, ly }, alt) {
+  const mv = (p) => ({ x: pt(p).x + dn.x, y: pt(p).y + dn.y });
+  if (shape.kind === 'radial') {
+    const c = pt(shape.center);
+    const dx = (at.x - c.x) / lx, dy = (at.y - c.y) / ly;
+    const a = ((shape.angle || 0) * Math.PI) / 180;
+    const [s, co] = [Math.sin(a), Math.cos(a)];
+    if (handle === 1 || handle === 3) {
+      const rx = Math.max(0.01, Math.abs(dx * co + dy * s));
+      let ry = alt ? shape.ry * (rx / Math.max(0.01, shape.rx)) : shape.ry;
+      if (Math.abs(rx - ry) / Math.max(rx, ry) < 0.05) ry = rx;
+      return { ...shape, rx, ry };
+    }
+    if (handle === 2 || handle === 4) {
+      const ry = Math.max(0.01, Math.abs(-dx * s + dy * co));
+      let rx = alt ? shape.rx * (ry / Math.max(0.01, shape.ry)) : shape.rx;
+      if (Math.abs(rx - ry) / Math.max(rx, ry) < 0.05) rx = ry;
+      return { ...shape, rx, ry };
+    }
+    if (handle === 5) return { ...shape, angle: (Math.atan2(dy, dx) * 180) / Math.PI };
+    return { ...shape, center: mv(c) };
+  }
+  if (shape.kind === 'linear') {
+    if (handle === 1) return { ...shape, start: at };
+    if (handle === 2) return { ...shape, end: at };
+    return { ...shape, start: mv(shape.start), end: mv(shape.end) };
+  }
+  if (shape.kind === 'brush') return { ...shape, strokes: (shape.strokes || []).map((st) => ({ ...st, points: (st.points || []).map(mv) })) };
+  return shape;
 }
 
 // A point turned into the crop's straightened frame (`to_straight` in detail/crop.rs).
@@ -616,7 +853,24 @@ function cropGuides(kind) {
   return L;
 }
 
-function circle(g, q, r) {
+function polyline(g, pts, color, width) {
+  g.strokeStyle = color;
+  g.lineWidth = width;
+  g.beginPath();
+  let pen = false;
+  for (const q of pts) {
+    if (!finite(q)) {
+      pen = false;
+      continue;
+    }
+    if (pen) g.lineTo(q.x, q.y);
+    else g.moveTo(q.x, q.y);
+    pen = true;
+  }
+  g.stroke();
+}
+
+function handle(g, q, r) {
   g.fillStyle = 'rgba(0,0,0,.35)';
   g.strokeStyle = WHITE;
   g.lineWidth = 1.5;
@@ -651,10 +905,9 @@ function ring(g, pts, r, color, dashed) {
   g.restore();
 }
 
-// The brush cursor: the outer edge, and faintly where the feather starts.
-function brushCircle(g, at, r, feather) {
-  const inner = r * (1 - 0.8 * Math.min(1, Math.max(0, feather / 100)));
-  for (const [rr, col] of [[r, WHITE], [Math.max(1, inner), 'rgba(255,255,255,.5)']]) {
+// The brush cursor (`brush_circles`): solid at the outer edge, faint where the blend is full.
+function brushCircles(g, at, inner, outer) {
+  for (const [rr, col] of [[outer, WHITE], [Math.max(1, inner), 'rgba(255,255,255,.55)']]) {
     g.strokeStyle = SHADOW;
     g.lineWidth = 2;
     g.beginPath();
@@ -664,4 +917,18 @@ function brushCircle(g, at, r, feather) {
     g.lineWidth = 1;
     g.stroke();
   }
+}
+
+// A small dark label next to the pointer (the crop angle).
+function label(g, at, text) {
+  g.save();
+  g.font = '12px system-ui, sans-serif';
+  const w = g.measureText(text).width + 14;
+  const x = at.x + 16, y = at.y + 14;
+  g.fillStyle = 'rgba(30,30,30,.85)';
+  g.fillRect(x, y, w, 22);
+  g.fillStyle = '#fff';
+  g.textBaseline = 'middle';
+  g.fillText(text, x + 7, y + 11);
+  g.restore();
 }

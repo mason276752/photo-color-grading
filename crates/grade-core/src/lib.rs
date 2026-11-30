@@ -30,5 +30,6 @@ pub fn catalog() -> Value {
         "profiles": upstream::profiles_json(),
         "maskViews": upstream::mask_views_json(),
         "accept": upstream::accept_list(),
+        "settingsGroups": upstream::settings_groups_json(),
     })
 }

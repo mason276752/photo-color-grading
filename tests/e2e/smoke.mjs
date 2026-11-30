@@ -70,6 +70,12 @@ async function makeJpeg(page, w, h) {
 
 const state = (page, fn) => page.evaluate(`(${fn})(window.photoGrading.state, window.photoGrading)`);
 
+// Pick `value` in the LightCraft-style dropdown inside `where`.
+async function pick(page, where, value) {
+  await page.click(`${where} .lc-dropdown-btn`);
+  await page.click(`.lc-menu-item[data-value="${value}"]`);
+}
+
 async function until(page, fn, what, timeout = 30_000) {
   const start = Date.now();
   while (Date.now() - start < timeout) {
@@ -189,7 +195,7 @@ try {
     await flyout(page, 'mixer');
 
     // white balance picker
-    await page.getByRole('button', { name: 'White Balance Selector (W)' }).click();
+    await page.getByRole('button', { name: 'White Balance Selector', exact: true }).click();
     const mid = await at(page, 0.5, 0.5);
     await page.mouse.click(mid.x, mid.y);
     await idle(page);
@@ -216,17 +222,113 @@ try {
     check(await state(page, '(s) => (s.settings.spots || []).length === 1'), 'painting with the Remove brush adds a spot');
     await page.screenshot({ path: `${OUT}/remove.png` });
 
-    // masking: a radial gradient drawn on the photo, then its exposure
+    // masking, as LightCraft's loupe: a radial gradient appears, its pin moves it, a handle
+    // resizes it; the overlay shows until the mask has settings
     await strip(page, 'masking');
     await page.click('.lc-tile[data-kind=radial]');
     await idle(page);
-    await drag(page, await at(page, 0.3, 0.6), await at(page, 0.45, 0.6));
+    const radial = () => state(page, '(s) => s.settings.masks[0].components[0].shape');
+    const r0 = await radial();
+    check(r0.kind === 'radial' && r0.rx > 0.05, 'the Radial tile adds a radial gradient');
+    check(await page.evaluate(() => window.photoGrading.overlayFor()?.kind === 'mask'), 'a mask without settings shows its overlay');
+    await drag(page, await at(page, r0.center.x, r0.center.y), await at(page, r0.center.x - 0.15, r0.center.y + 0.05));
     await idle(page);
-    check(await state(page, '(s) => s.settings.masks.length === 1 && s.settings.masks[0].components[0].shape.kind === "radial" && s.settings.masks[0].components[0].shape.rx > 0.05'), 'dragging on the photo draws a radial mask');
+    const r1 = await radial();
+    check(Math.abs(r1.center.x - (r0.center.x - 0.15)) < 0.01 && Math.abs(r1.rx - r0.rx) < 1e-6, 'dragging its pin moves the gradient');
+    const right = await page.evaluate(() => {
+      const app = window.photoGrading;
+      const g = app.tools.grips(app.stage).find((x) => x.handle === 1);
+      const r = document.getElementById('stage').getBoundingClientRect();
+      return { x: r.left + g.q.x, y: r.top + g.q.y };
+    });
+    await drag(page, right, { x: right.x + 60, y: right.y });
+    await idle(page);
+    const r2 = await radial();
+    check(r2.rx > r1.rx * 1.1 && Math.abs(r2.center.x - r1.center.x) < 1e-6, 'dragging its right handle widens it, in place');
+    await drag(page, await at(page, r2.center.x + 0.02, r2.center.y + 0.02), await at(page, r2.center.x + 0.07, r2.center.y + 0.02));
+    await idle(page);
+    check(Math.abs((await radial()).center.x - (r2.center.x + 0.05)) < 0.01, 'dragging inside it moves it');
     await page.screenshot({ path: `${OUT}/masking.png` });
     await dragSlider(page, 'mask.exposure', 0.85);
     await idle(page);
     check(await state(page, '(s) => s.settings.masks[0].adjust.exposure > 1'), 'the mask takes its own exposure');
+    check(await page.evaluate(() => window.photoGrading.overlayFor() === null), 'with settings, the effect shows instead of the overlay');
+    await page.press('body', 'o');
+    await idle(page);
+    check(await page.evaluate(() => window.photoGrading.overlayFor()?.kind === 'mask'), 'O shows the overlay again');
+    await page.press('body', 'o');
+    await idle(page);
+
+    // a linear gradient: a drag anywhere moves it
+    await page.click('.lc-tile[data-kind=linear]');
+    await idle(page);
+    const l0 = await state(page, '(s) => s.settings.masks[1].components[0].shape');
+    await drag(page, await at(page, 0.85, 0.15), await at(page, 0.85, 0.25));
+    await idle(page);
+    const l1 = await state(page, '(s) => s.settings.masks[1].components[0].shape');
+    check(Math.abs(l1.start.y - l0.start.y - 0.1) < 0.01 && Math.abs(l1.end.y - l0.end.y - 0.1) < 0.01, 'dragging on the photo moves the selected linear gradient');
+    // the other mask's pin selects it
+    const pin = await page.evaluate(() => {
+      const app = window.photoGrading;
+      const g = app.tools.grips(app.stage).find((x) => x.handle === 0 && x.mask === app.state.settings.masks[0].id);
+      const r = document.getElementById('stage').getBoundingClientRect();
+      return { x: r.left + g.q.x, y: r.top + g.q.y };
+    });
+    await page.mouse.click(pin.x, pin.y);
+    await idle(page);
+    check(await state(page, '(s) => s.tools.activeMask === s.settings.masks[0].id'), "clicking a mask's pin selects it");
+
+    // the brush on a mask with settings paints its effect while the stroke is drawn (one step)
+    await page.click('.lc-tile[data-kind=brush]');
+    await idle(page);
+    await dragSlider(page, 'mask.exposure', 0.85);
+    await idle(page);
+    const steps = await state(page, '(s) => s.history.history.length');
+    const a = await at(page, 0.2, 0.2), b = await at(page, 0.5, 0.25);
+    await page.mouse.move(a.x, a.y);
+    await page.mouse.down();
+    for (let i = 1; i <= 12; i++) {
+      await page.mouse.move(a.x + ((b.x - a.x) * i) / 12, a.y + ((b.y - a.y) * i) / 12);
+      await page.waitForTimeout(40);
+    }
+    const live = await page.evaluate(() => window.photoGrading.engine.interacting > 0);
+    await page.mouse.up();
+    await idle(page);
+    const brush = await state(page, '(s) => s.settings.masks[2].components[0].shape');
+    check(live && brush.kind === 'brush' && brush.strokes.length === 1 && brush.strokes[0].points.length > 6, 'a stroke on a mask with settings goes to the photo while painted, as one stroke');
+    check(await state(page, `(s) => s.history.history.length === ${steps} + 1`), 'and is one undo step');
+    await page.screenshot({ path: `${OUT}/masking-brush.png` });
+
+    // on a photo with perspective and lens corrections, a mask is drawn where LightCraft renders it
+    // (its coordinates are on the photo before them)
+    await page.evaluate(() => {
+      const app = window.photoGrading;
+      app.run('develop.set', { control: 'geometry.vertical', value: 60 });
+      app.run('develop.set', { control: 'optics.distortion', value: 60 });
+    });
+    await page.click('.lc-tile[data-kind=radial]');
+    await idle(page);
+    await page.evaluate(() => {
+      const app = window.photoGrading;
+      const m = app.state.settings.masks.at(-1);
+      app.run('mask.update', { id: m.id, component: 0, shape: { ...m.components[0].shape, center: { x: 0.25, y: 0.2 }, rx: 0.05, ry: 0.05, feather: 0 } });
+      app.setUi({ maskView: 'whiteOnBlack', maskOverlayOn: true }, { render: true });
+    });
+    await idle(page);
+    const warp = await page.evaluate(() => {
+      const app = window.photoGrading, st = app.stage;
+      const c = document.querySelector('.pane-after canvas');
+      const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let sx = 0, sy = 0, n = 0;
+      for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) if (d[(y * c.width + x) * 4] > 200) (sx += x), (sy += y), n++;
+      const r = st.imageRect('after');
+      const seen = { x: r.x + (sx / n / c.width) * r.w, y: r.y + (sy / n / c.height) * r.h };
+      const ctr = app.state.settings.masks.at(-1).components[0].shape.center;
+      const off = (q) => Math.hypot(q.x - seen.x, q.y - seen.y);
+      return { drawn: off(st.maskScreen(ctr, true)), unwarped: off(st.toScreen(ctr)) };
+    });
+    check(warp.drawn < 3 && warp.unwarped > 8, `a mask on a corrected photo is drawn on its render (${warp.drawn.toFixed(1)} px off; ${warp.unwarped.toFixed(1)} px without the warp)`);
+    await page.evaluate(() => window.photoGrading.setUi({ maskView: 'color', maskOverlayOn: false }, { render: true }));
 
     // red eye: drag an ellipse
     await strip(page, 'redeye');
@@ -251,14 +353,14 @@ try {
 
     // before / after
     await strip(page, 'edit');
-    await page.selectOption('#layoutSel', 'sideBySide');
+    await pick(page, '#layoutDrop', 'sideBySide');
     await idle(page);
     check(await page.evaluate(() => !document.querySelector('.pane-before').hidden && document.querySelector('.pane-before canvas').width > 0), 'Before / After shows both side by side');
     await page.screenshot({ path: `${OUT}/before-after.png` });
-    await page.selectOption('#layoutSel', 'split');
+    await pick(page, '#layoutDrop', 'split');
     await idle(page);
     await page.screenshot({ path: `${OUT}/split.png` });
-    await page.selectOption('#layoutSel', 'single');
+    await pick(page, '#layoutDrop', 'single');
     await idle(page);
     await page.locator('#stage').hover();
     await page.keyboard.down('\\');
@@ -267,12 +369,54 @@ try {
     await page.keyboard.up('\\');
     await idle(page);
 
-    // export
+    // tooltips name LightCraft's keys, and the keys work
+    const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+    const cmd = process.platform === 'darwin' ? '⌘' : 'Ctrl+';
+    await page.mouse.move(5, 5);
+    await page.hover('#undoBtn');
+    await page.waitForSelector('.tip:not([hidden])', { timeout: 3000 });
+    const undoTip = await page.locator('.tip').textContent();
+    check(undoTip.includes('Undo') && undoTip.includes(`${cmd}Z`), `the Undo tooltip names its key (${undoTip})`);
+    check((await page.getAttribute('.strip-btn[data-panel=crop]', 'title')).endsWith('(C)') && (await page.getAttribute('#copyGearBtn', 'title')).includes(process.platform === 'darwin' ? '⌘⇧C' : 'Ctrl+Shift+C'), 'the tool strip and the copy button name their keys');
+    check((await page.getAttribute('#undoBtn', 'aria-label')) === 'Undo', 'the accessible name stays the bare label');
+    await page.mouse.move(700, 400);
+    const treatment = await state(page, '(s) => s.settings.treatment');
+    await page.keyboard.press('v');
+    await idle(page);
+    check(await state(page, `(s) => s.settings.treatment !== "${treatment}"`), 'V switches Black & White');
+    await page.keyboard.press(`${mod}+z`);
+    await idle(page);
+    check(await state(page, `(s) => s.settings.treatment === "${treatment}"`), `${cmd}Z undoes it`);
+    await page.keyboard.press('z');
+    await page.waitForTimeout(100);
+    check(await page.evaluate(() => window.photoGrading.stage.zoom > 1), 'Z zooms in');
+    await page.keyboard.press(`${mod}+0`);
+    await page.waitForTimeout(100);
+    check(await page.evaluate(() => window.photoGrading.stage.zoom === 1), `${cmd}0 fits the photo again`);
+    await page.keyboard.press('Alt+y');
+    await idle(page);
+    check(await page.evaluate(() => window.photoGrading.ui.beforeAfter === 'topBottom'), '⌥Y / Alt+Y shows Before / After top and bottom');
+    await page.keyboard.press('Alt+y');
+    await idle(page);
+
+    // full screen preview: the photo alone, Show Original still works, Esc leaves
+    await page.keyboard.press('f');
+    await idle(page);
+    const full = await page.evaluate(() => ({ body: document.body.classList.contains('fullview'), panel: document.getElementById('panel').offsetParent === null, stage: document.getElementById('stage').getBoundingClientRect(), w: innerWidth, h: innerHeight }));
+    check(full.body && full.panel && full.stage.width >= full.w - 1 && full.stage.height >= full.h - 1, 'F: the photo fills the window, the panels hide');
+    await page.screenshot({ path: `${OUT}/fullscreen.png` });
+    await page.keyboard.down('\\');
+    await idle(page);
+    check(await page.evaluate(() => document.querySelector('.pane-after').hidden && !document.querySelector('.pane-before').hidden), 'full screen: \\ shows the original');
+    await page.keyboard.up('\\');
+    await page.keyboard.press('Escape');
+    await idle(page);
+    check(await page.evaluate(() => !document.body.classList.contains('fullview') && document.getElementById('panel').offsetParent !== null), 'Esc leaves full screen');
+
+    // export: the options, then the file downloads
     await page.click('#exportBtn');
     await page.selectOption('#exSize', '1080');
-    await page.click('#exGo');
-    await page.waitForSelector('#exDone:not([hidden])', { timeout: 90_000 });
-    const [download] = await Promise.all([page.waitForEvent('download'), page.click('#exDownload')]);
+    const [download] = await Promise.all([page.waitForEvent('download', { timeout: 90_000 }), page.click('#exGo')]);
     const bytes = await readFile(await download.path());
     check(bytes[0] === 0xff && bytes[1] === 0xd8 && bytes.length > 10_000, `export downloads a JPEG (${download.suggestedFilename()}, ${bytes.length} bytes)`);
 
@@ -281,12 +425,12 @@ try {
     check(['.heic', '.HEIC', '.avif', '.jxl', '.psd', '.cr3', '.NEF', '.dng', 'image/*'].every((x) => accept.includes(x)), 'the file picker offers every format LightCraft imports');
     for (const name of (await readdir(FORMATS)).sort()) {
       await openPhoto(page, name, '', await readFile(`${FORMATS}/${name}`));
-      const r = await page.evaluate(() => {
+      const r = await page.evaluate((name) => {
         const app = window.photoGrading;
         const c = document.querySelector('.pane-after canvas');
         const px = (nx, ny) => [...c.getContext('2d').getImageData(Math.floor(nx * c.width), Math.floor(ny * c.height), 1, 1).data.slice(0, 3)];
-        return { size: [app.state.photo.width, app.state.photo.height], block: px(70.5 / 96, 22.5 / 64), left: px(4 / 96, 50 / 64), by: app.decodedBy };
-      });
+        return { size: [app.state.photo.width, app.state.photo.height], block: px(70.5 / 96, 22.5 / 64), left: px(4 / 96, 50 / 64), by: app.decodedBy?.[name] };
+      }, name);
       const [b, l] = [r.block, r.left];
       const ok = r.size[0] === 96 && r.size[1] === 64 && b[0] > 120 && b[1] < 90 && b[2] < 90 && l[2] > l[0] + 40;
       const by = name.endsWith('.avif') ? 'browser' : 'lightcraft';
@@ -301,6 +445,83 @@ try {
     check(await state(page, '(s) => s.history.history.length === 0 && !s.tools.canUndo'), 'another photo starts with its own history');
 
     check(errors.length === 0, `no console errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
+    await ctx.close();
+  }
+
+  // ---------------------------------------------------------------- several photos, copy / paste, kept across visits
+  {
+    const { ctx, page, errors } = await newPage({ viewport: { width: 1400, height: 900 } });
+    const files = [];
+    for (const [i, [w, h]] of [[1500, 1000], [1200, 1200], [1000, 1400]].entries()) files.push({ name: `shot-${i + 1}.jpg`, mimeType: 'image/jpeg', buffer: await makeJpeg(page, w, h) });
+    await page.setInputFiles('#fileInput', files);
+    await until(page, '(s) => s?.film?.length === 3 && s.photo.name === "shot-1.jpg" && document.querySelector(".pane-after canvas").width > 0', 'three photos open', 90_000);
+    await until(page, '() => [...document.querySelectorAll(".film-cell canvas")].every((c) => c.width > 0)', 'every filmstrip thumbnail renders', 60_000);
+    check(await page.locator('.film-cell').count() === 3, 'opening three files fills the filmstrip with three photos');
+    const ids = await state(page, '(s) => s.film.map((c) => c.id)');
+
+    // edit the first, copy, select the other two (click, Cmd/Ctrl-click) and paste to both
+    await dragSlider(page, 'light.exposure', 0.75);
+    await idle(page);
+    const exposure = await state(page, '(s) => s.values["light.exposure"]');
+    await page.click('#copyBtn');
+    await idle(page);
+    check((await page.locator('#copyBtn').textContent()) === 'Paste Edit Settings', 'Copy Edit Settings turns into Paste Edit Settings');
+    await page.click(`.film-cell[data-id="${ids[1]}"]`);
+    await idle(page);
+    await page.click(`.film-cell[data-id="${ids[2]}"]`, { modifiers: [process.platform === 'darwin' ? 'Meta' : 'Control'] });
+    await idle(page);
+    check(await state(page, `(s) => s.photo.id === ${ids[1]} && s.tools.selected.length === 2`), 'a click shows a photo, Cmd/Ctrl-click adds one to the selection');
+    await page.click('#copyBtn');
+    await idle(page);
+    check(await state(page, `(s) => s.values["light.exposure"] === ${exposure}`), 'Paste applies the copied edit to the photo shown');
+    await page.click(`.film-cell[data-id="${ids[2]}"]`);
+    await idle(page);
+    check(await state(page, `(s) => s.photo.id === ${ids[2]} && s.values["light.exposure"] === ${exposure}`), 'and to the other selected photo');
+    check(await page.locator('.film-cell .film-badge:visible').count() === 3, 'the filmstrip marks the three edited photos');
+
+    // Copy Settings…: only Light
+    await page.click(`.film-cell[data-id="${ids[0]}"]`);
+    await idle(page);
+    await page.getByRole('button', { name: 'B&W', exact: true }).click();
+    await idle(page);
+    await page.click('#copyGearBtn');
+    await page.click('#copyNone');
+    await page.check('#copyGroups input[value="light"]');
+    await page.click('#copyGo');
+    await idle(page);
+    await page.keyboard.press('ArrowRight');
+    await idle(page);
+    check(await state(page, `(s) => s.photo.id === ${ids[1]}`), '→ shows the next photo');
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+V' : 'Control+Shift+V');
+    await idle(page);
+    check(await state(page, '(s) => s.settings.treatment === "color"'), 'pasting only Light leaves the treatment alone');
+
+    await page.keyboard.press('/');
+    check(await page.locator('#filmstrip').isHidden(), '/ hides the filmstrip');
+    await page.keyboard.press('/');
+    check(await page.locator('#filmstrip').isVisible(), 'and shows it again');
+    await page.screenshot({ path: `${OUT}/filmstrip.png` });
+
+    // a version, then a new visit: the same file brings back its edit, history and version
+    await page.click(`.film-cell[data-id="${ids[0]}"]`);
+    await idle(page);
+    await strip(page, 'versions');
+    await page.getByRole('button', { name: 'Create Version' }).click();
+    await idle(page);
+    await strip(page, 'history');
+    const stored = await page.locator('.storage-info').textContent();
+    check(/3 photos/.test(stored), `the History panel says what is stored (${stored})`);
+    await page.waitForTimeout(500);
+    await page.reload();
+    await page.waitForSelector('#openBtn:not([disabled])', { timeout: 90_000 });
+    await page.setInputFiles('#fileInput', [files[0]]);
+    await until(page, '(s) => s?.photo?.name === "shot-1.jpg"', 'the photo opens again', 90_000);
+    await idle(page);
+    check(await state(page, `(s) => s.values["light.exposure"] === ${exposure} && s.settings.treatment === "bw"`), 'a reload: the photo comes back as it was left');
+    check(await state(page, '(s) => s.history.history.includes("Exposure") && s.history.versions.some((v) => v.name === "Look A") && !s.tools.canUndo'), 'with its history and its version (Undo starts fresh)');
+    const sizes = await page.evaluate(() => window.photoGrading.engine.storage);
+    check(sizes.stored && sizes.compressed * 2 < sizes.bytes, `stored compressed: ${sizes.compressed} bytes of ${sizes.bytes}`);
+    check(errors.length === 0, `several photos: no console errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
     await ctx.close();
   }
 
@@ -320,6 +541,33 @@ try {
     check(await page.locator('.lc-panel-header', { hasText: '裁切' }).isVisible(), 'phone: the Crop tool opens');
     check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'phone: no sideways scrolling');
     await page.screenshot({ path: `${OUT}/phone-crop.png` });
+    // Show Original on a phone: a tap shows it, the next tap the edit again; an edit meanwhile too
+    await page.tap('.strip-btn[data-panel=edit]');
+    await idle(page);
+    await page.tap('#originalBtn');
+    await idle(page);
+    await page.waitForTimeout(300);
+    check(await page.evaluate(() => window.photoGrading.ui.showOriginal && !document.querySelector('.pane-before').hidden), 'phone: a tap on Show Original shows the original, and it stays');
+    await page.tap('#originalBtn');
+    await idle(page);
+    check(await page.evaluate(() => !window.photoGrading.ui.showOriginal), 'phone: the next tap shows the edit again');
+    await page.tap('#originalBtn');
+    await idle(page);
+    await page.tap('.lc-edit-head button >> nth=1');
+    await idle(page);
+    check(await page.evaluate(() => !window.photoGrading.ui.showOriginal && document.querySelector('.pane-before').hidden), 'phone: an edit while the original shows brings the edit back');
+    check(!(await page.getAttribute('#undoBtn', 'title')).includes('Z'), 'phone: no key hints in the tooltips');
+
+    // export on a phone: one tap, the default options, no dialog
+    const [file] = await Promise.all([page.waitForEvent('download', { timeout: 90_000 }), page.tap('#exportBtn')]);
+    check(!(await page.locator('#exportDialog').isVisible()) && file.suggestedFilename().endsWith('.jpg'), `phone: Export saves at once with the default options (${file.suggestedFilename()})`);
+    // full screen on a phone
+    await page.tap('#fullBtn');
+    await idle(page);
+    check(await page.locator('#fullBar').isVisible(), 'phone: full screen has its controls');
+    await page.screenshot({ path: `${OUT}/phone-fullscreen.png` });
+    await page.tap('#fullExitBtn');
+    await idle(page);
     check(errors.length === 0, `phone: no console errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
     await ctx.close();
   }

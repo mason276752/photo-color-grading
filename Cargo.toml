@@ -20,6 +20,7 @@ lightcraft-develop = { path = "lightcraft/crates/develop" }
 lightcraft-raster = { path = "lightcraft/crates/raster" }
 lightcraft-codecs = { path = "lightcraft/crates/codecs" }
 lightcraft-preview = { path = "lightcraft/crates/preview" }
+lightcraft-geom = { path = "lightcraft/crates/geom" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

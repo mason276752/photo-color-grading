@@ -142,6 +142,49 @@ pub fn focus(s: &mut Session, id: PhotoId) -> Result<(), String> {
     Ok(())
 }
 
+/// Select `ids` (`mode`: replace | add | toggle | range) with `active` as the photo shown.
+pub fn select(s: &mut Session, ids: &[u64], active: Option<u64>, mode: &str) -> Result<(), String> {
+    let mut p = json!({"ids": ids, "mode": mode});
+    if let Some(a) = active {
+        p["active"] = json!(a);
+    }
+    execute(s, "library.select", &p).map(|_| ())
+}
+
+/// The photo shown and the selected photos (what Paste applies to).
+pub fn selection(s: &Session) -> (Option<PhotoId>, Vec<PhotoId>) {
+    (s.selection.active, s.selection.ids.clone())
+}
+
+/// A filmstrip cell: `{id, name, edited}`.
+pub fn film_cell(s: &Session, id: PhotoId) -> Value {
+    match s.catalog.photo(id) {
+        Some(p) => json!({"id": id.0, "name": p.file_name, "edited": !p.history.is_empty()}),
+        None => Value::Null,
+    }
+}
+
+pub fn photo_id(n: u64) -> PhotoId {
+    PhotoId(n)
+}
+
+/// A thumbnail of photo `id`, `edge` pixels on its long side (`Session::thumb_job`).
+pub fn thumbnail(s: &mut Session, id: PhotoId, edge: usize) -> Result<View, String> {
+    let job = s.thumb_job(id, edge.clamp(32, 1024)).ok_or("no such photo")?;
+    let result = job.run();
+    s.accept(&result);
+    let img = result.rendered?.image;
+    Ok(View { width: img.width, height: img.height, pixels: img.data.into_flattened(), map: json!({}) })
+}
+
+/// The groups Copy Settings offers, as `[{id, label, copy}]` (`copy`: in the default copy, which
+/// leaves out crop, masks and Remove spots).
+pub fn settings_groups_json() -> Vec<Value> {
+    use lightcraft_engine::develop::SettingsGroup;
+    let default = SettingsGroup::default_copy();
+    SettingsGroup::ALL.iter().map(|g| json!({"id": g, "label": g.label(), "copy": default.contains(g)})).collect()
+}
+
 /// How many photos the library holds.
 pub fn photo_count(s: &Session) -> usize {
     s.catalog.len()
@@ -246,11 +289,21 @@ pub fn parametric_curve(s: &Session, id: PhotoId) -> Vec<f64> {
 
 /// What the editing tools have selected, and whether there is something to undo or redo.
 pub fn tool_state(s: &Session) -> Value {
+    // masks whose adjustments change the photo: their overlay shows only when asked for
+    // (`overlay_shown` in crates/ui-egui/src/panels/detail.rs)
+    let with_settings: Vec<u32> = s
+        .active()
+        .and_then(|id| s.develop_of(id))
+        .map(|d| d.masks.iter().filter(|m| m.adjust != lightcraft_engine::develop::LocalAdjustments::default()).map(|m| m.id).collect())
+        .unwrap_or_default();
     json!({
+        "maskSettings": with_settings,
         "activeMask": s.active_mask,
         "activeSpot": s.active_spot,
         "canUndo": !s.undo.is_empty(),
         "canRedo": !s.redo.is_empty(),
+        "clipboard": s.clipboard.is_some(),
+        "selected": s.selection.ids.iter().map(|i| i.0).collect::<Vec<_>>(),
     })
 }
 
@@ -316,6 +369,8 @@ pub struct ViewRequest {
     pub before: bool,
     pub apply_crop: bool,
     pub overlay: Overlay,
+    /// Also sample the lens / perspective warp ([`warp_grid`]), for drawing masks.
+    pub warp_grid: bool,
 }
 
 impl ViewRequest {
@@ -329,6 +384,7 @@ impl ViewRequest {
             before: b("before", false),
             apply_crop: b("applyCrop", true),
             overlay: v.get("overlay").map(overlay_from_json).unwrap_or_default(),
+            warp_grid: b("warpGrid", false),
         }
     }
 }
@@ -365,7 +421,8 @@ pub struct View {
     /// coordinates (the coordinates crop, spots, red eye, the pickers and masks are given in);
     /// `ow`, `oh`: the oriented photo's size; `crop`: `{quad, angle, rect, flipH, flipV}` (the
     /// crop box's corners in normalized coordinates, for the crop tool); `warp`: whether lens or
-    /// perspective corrections move pixels (masks are then on the photo before them).
+    /// perspective corrections move pixels (masks are then on the photo before them); `warpGrid`:
+    /// that warp sampled ([`warp_grid`]), when asked for.
     pub map: Value,
 }
 
@@ -388,7 +445,7 @@ pub fn render_view(s: &mut Session, id: PhotoId, req: &ViewRequest, stages: &Arc
     // the crop box as the crop tool draws it (crates/ui-egui/src/panels/detail/crop.rs: `frame_crop_quad`)
     let geometry = p.develop.crop.geometry;
     let quad = Frame { crop: geometry, ..frame.clone() }.crop_quad_norm();
-    let map = json!({
+    let mut map = json!({
         "outToNorm": to_norm.0,
         "ow": frame.ow,
         "oh": frame.oh,
@@ -402,8 +459,51 @@ pub fn render_view(s: &mut Session, id: PhotoId, req: &ViewRequest, stages: &Arc
             "aspect": p.develop.crop.aspect,
         },
     });
+    if let Some(w) = frame.warp.as_ref().filter(|w| req.warp_grid && w.moves_pixels()) {
+        map["warpGrid"] = warp_grid(w, frame.ow, frame.oh);
+    }
     let img = out.image;
     Ok(View { width: img.width, height: img.height, pixels: img.data.into_flattened(), map })
+}
+
+/// Samples per side of [`warp_grid`], and the normalized span they cover (past the photo's edges,
+/// where handles and guides can be).
+const WARP_GRID: usize = 48;
+const WARP_SPAN: (f64, f64) = (-0.5, 1.5);
+
+/// A lens / perspective warp sampled on a grid, so the page can move points between the corrected
+/// frame and the photo before the warp, where masks live (`Mask::on_photo`; LightCraft's
+/// `CanvasMap::for_mask`): `{n, lo, hi, toSource, fromSource}`, each list `(n + 1)²` `[x, y]`
+/// pairs flattened, row by row over `lo..=hi` in both axes; `fromSource` has `null`s where the warp
+/// can't be undone. The page interpolates between samples (the warps are smooth). Computed again
+/// only when the warp changes.
+fn warp_grid(w: &lightcraft_engine::pipeline::optics::Warp, ow: f64, oh: f64) -> Value {
+    thread_local! {
+        static LAST: std::cell::RefCell<Option<(lightcraft_engine::pipeline::optics::Warp, f64, f64, Value)>> = const { std::cell::RefCell::new(None) };
+    }
+    if let Some(v) = LAST.with_borrow(|l| l.as_ref().filter(|(lw, lw_ow, lw_oh, _)| lw == w && *lw_ow == ow && *lw_oh == oh).map(|(.., v)| v.clone()))
+    {
+        return v;
+    }
+    let (lo, hi) = WARP_SPAN;
+    let step = (hi - lo) / WARP_GRID as f64;
+    let round = |v: f64| v.is_finite().then(|| (v * 1e7).round() / 1e7);
+    let mut to = Vec::with_capacity((WARP_GRID + 1) * (WARP_GRID + 1) * 2);
+    let mut from = Vec::with_capacity(to.capacity());
+    for j in 0..=WARP_GRID {
+        for i in 0..=WARP_GRID {
+            let q = lightcraft_geom::Point::new((lo + i as f64 * step) * ow, (lo + j as f64 * step) * oh);
+            let s = w.to_source(q, 1);
+            to.extend([round(s.x / ow), round(s.y / oh)]);
+            match w.from_source(q) {
+                Some(t) => from.extend([round(t.x / ow), round(t.y / oh)]),
+                None => from.extend([None, None]),
+            }
+        }
+    }
+    let v = json!({"n": WARP_GRID, "lo": lo, "hi": hi, "toSource": to, "fromSource": from});
+    LAST.with_borrow_mut(|l| *l = Some((w.clone(), ow, oh, v.clone())));
+    v
 }
 
 // ---------------------------------------------------------------------------------------------
