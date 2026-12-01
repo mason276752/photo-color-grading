@@ -538,28 +538,32 @@ try {
       await strip('crop');
       check((await shown()) && (await pressed()) === 'crop', 'a tool opens on the shut panel');
       await strip('crop');
-      check(!(await shown()), 'closing that tool shuts the panel again, as it was');
+      check(!(await shown()), 'the tool’s button again shuts the panel');
+      // after switching around, the active button shuts the panel in one press (not one per panel)
+      for (const id of ['edit', 'crop', 'masking', 'remove', 'versions', 'history', 'edit', 'redeye']) await strip(id);
+      check((await pressed()) === 'redeye', 'each button opens its panel');
+      await strip('redeye');
+      check(!(await shown()), 'after switching between panels, one press of the active button shuts the panel');
       await strip('edit');
       await strip('crop');
-      await strip('crop');
-      check((await shown()) && (await pressed()) === 'edit', 'from Edit, a tool closes back to Edit');
-      await strip('versions');
-      await strip('versions');
-      check((await pressed()) === 'edit', 'Versions toggled off puts Edit back');
+      await strip('masking');
+      await page.keyboard.press('m');
+      await idle(page);
+      check(!(await shown()), 'M on Masking shuts it in one press too');
+      await page.keyboard.press('e');
+      await idle(page);
+      check((await shown()) && (await pressed()) === 'edit', 'E opens Edit');
       await page.keyboard.press('e');
       await idle(page);
       check(!(await shown()), 'E on Edit shuts the panel');
       await page.keyboard.press('e');
       await idle(page);
-      check((await shown()) && (await pressed()) === 'edit', 'E brings Edit back');
-      // a toggle puts back exactly what was there: Crop → Edit → Edit is Crop again
+      // Esc (or Done) closes a tool back to the panel it was opened from, even after a switch of tools
       await strip('crop');
-      await strip('edit');
-      await strip('edit');
-      check((await pressed()) === 'crop', 'Crop, then Edit, then Edit again: Crop is back (LightCraft’s toggle history)');
+      await strip('masking');
       await page.keyboard.press('Escape');
       await idle(page);
-      check((await pressed()) === 'edit', 'Esc closes the tool, back to Edit');
+      check((await shown()) && (await pressed()) === 'edit', 'Esc closes the tool, back to the panel it was opened from');
       await page.keyboard.press('m');
       await page.keyboard.press('F8');
       await idle(page);
@@ -743,6 +747,13 @@ try {
       await page.tap('.strip-btn[data-panel=edit]');
       await idle(page);
       check(!(await shown()), 'phone: tapping Edit again shuts it');
+      for (const id of ['crop', 'masking', 'edit', 'remove']) {
+        await page.tap(`.strip-btn[data-panel=${id}]`);
+        await idle(page);
+      }
+      await page.tap('.strip-btn[data-panel=remove]');
+      await idle(page);
+      check(!(await shown()), 'phone: after switching tools, one tap on the active one shuts the panel');
       await page.tap('.strip-btn[data-panel=edit]');
       await idle(page);
       const grip = await page.locator('#panelGrip').boundingBox();

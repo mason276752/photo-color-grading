@@ -34,8 +34,6 @@ const PANELS = {
 const STRIP = [['edit'], ['crop', 'remove', 'masking', 'redeye'], ['versions', 'history']];
 // The panels that are tools, taking the panel's place while in use (`RightPanel::is_tool`).
 const TOOLS = ['crop', 'remove', 'masking', 'redeye'];
-// How many panel toggles are remembered (`TOGGLE_HISTORY`).
-const TOGGLE_HISTORY = 8;
 
 const UI_DEFAULTS = {
   panel: 'edit',
@@ -213,57 +211,36 @@ const app = {
     Masking.createMask(this, kind);
   },
 
-  // The right panel, worked as LightCraft's tool strip and panel keys work it
-  // (`UiState::toggle_panel` / `leave_tool` in state.rs): a panel's button or key shows it and
-  // remembers what the column showed before; pressed again, it puts that back, the shut column
-  // included. So the Edit button (or E) on Edit shuts the panel entirely and the photo takes its
-  // room, and a tool (Crop, Remove, Masking, Red Eye) closes to the panel it was opened from.
-  panelHistory: [],
+  // The right panel. The active panel's button (or its key) shuts the panel at once, however many
+  // panels were opened before it, and the photo takes its room; any other button opens its panel.
+  // (LightCraft's toggles put back what each one replaced, so after switching around it took a
+  // press per panel to shut it: here one press does.) F8 brings the shut panel back. A tool (Crop,
+  // Remove, Masking, Red Eye) closed by Done, Return or Esc goes back to the panel it was opened
+  // from, shut included (`leave_tool`).
   togglePanel(id) {
-    const h = this.panelHistory;
-    let to;
-    if (this.ui.panel === id) {
-      const top = h.at(-1);
-      if (top?.opened === id) {
-        h.pop();
-        to = top.before;
-      } else to = TOOLS.includes(id) ? 'edit' : 'none';
-    } else {
-      if (h.length >= TOGGLE_HISTORY) h.shift();
-      h.push({ opened: id, before: this.ui.panel });
-      to = id;
-    }
-    this.setUi({ panel: to, tool: '' });
+    if (this.ui.panel === id) this.shutPanel();
+    else this.showPanel(id);
   },
-  // Panel `id` shown another way (a key that picks a tool, the white balance picker…): a tool is
-  // remembered as a toggle would be; any other panel forgets the toggles.
   showPanel(id, patch = {}) {
-    if (id !== this.ui.panel) {
-      if (TOOLS.includes(id)) {
-        if (this.panelHistory.length >= TOGGLE_HISTORY) this.panelHistory.shift();
-        this.panelHistory.push({ opened: id, before: this.ui.panel });
-      } else this.panelHistory = [];
-    }
+    if (TOOLS.includes(id) && !TOOLS.includes(this.ui.panel)) this.toolReturn = this.ui.panel;
     this.setUi({ tool: '', ...patch, panel: id });
   },
-  // Close the tool on show (Done, Return, Esc, a double-click in the crop): back to the panel it
-  // was opened from (shut, when the panel was shut), else Edit.
   leaveTool() {
-    const top = this.panelHistory.at(-1);
-    let to = 'edit';
-    if (top?.opened === this.ui.panel) {
-      this.panelHistory.pop();
-      to = TOOLS.includes(top.before) ? 'edit' : top.before;
-    }
+    const to = this.toolReturn ?? 'edit';
+    this.toolReturn = null;
     this.setUi({ panel: to, tool: '' });
+  },
+  // Shut the panel, remembering it for F8. A tool in use ends, as closing its panel does.
+  shutPanel() {
+    if (this.ui.panel === 'none') return;
+    this.panelHidden = this.ui.panel;
+    this.setUi({ panel: 'none', tool: this.ui.tool === 'wbPicker' ? 'wbPicker' : '' });
   },
   // F8 (`view.rightPanel`): shut the panel, and bring the same one back next time (Edit when
   // none was shut). A tool in use ends, as closing its panel does.
   toggleRightPanel() {
-    if (this.ui.panel !== 'none') {
-      this.panelHidden = this.ui.panel;
-      this.setUi({ panel: 'none', tool: this.ui.tool === 'wbPicker' ? 'wbPicker' : '' });
-    } else {
+    if (this.ui.panel !== 'none') this.shutPanel();
+    else {
       this.setUi({ panel: this.panelHidden || 'edit', tool: '' });
       this.panelHidden = null;
     }
