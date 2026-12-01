@@ -32,6 +32,10 @@ const PANELS = {
   history: { icon: 'clock', tip: 'History', module: History, render: History.renderHistory },
 };
 const STRIP = [['edit'], ['crop', 'remove', 'masking', 'redeye'], ['versions', 'history']];
+// The panels that are tools, taking the panel's place while in use (`RightPanel::is_tool`).
+const TOOLS = ['crop', 'remove', 'masking', 'redeye'];
+// How many panel toggles are remembered (`TOGGLE_HISTORY`).
+const TOGGLE_HISTORY = 8;
 
 const UI_DEFAULTS = {
   panel: 'edit',
@@ -68,7 +72,9 @@ const UI_DEFAULTS = {
 function loadUi() {
   try {
     const saved = JSON.parse(localStorage.getItem('pcg:ui') || '{}');
-    return { ...UI_DEFAULTS, ...saved, panel: 'edit', tool: '', showOriginal: false, fullscreen: false, brush: { ...UI_DEFAULTS.brush, ...(saved.brush || {}) } };
+    // (the panel shut stays shut, as LightCraft keeps it; a tool doesn't come back)
+    const panel = saved.panel === 'none' ? 'none' : 'edit';
+    return { ...UI_DEFAULTS, ...saved, panel, tool: '', showOriginal: false, fullscreen: false, brush: { ...UI_DEFAULTS.brush, ...(saved.brush || {}) } };
   } catch {
     return { ...UI_DEFAULTS };
   }
@@ -138,6 +144,8 @@ const app = {
     if (relayout) this.stage.relayout();
     else if (render || overlay) this.engine.invalidate();
     this.stage.draw();
+    // the histogram is in the panel: drawn again when the panel comes back
+    if ('panel' in patch && before.panel === 'none' && this.ui.panel !== 'none' && this.histogramBins) drawHistogram(this.histogramBins);
   },
 
   // The diagnostic overlay drawn into the photo (`view_overlay` in panels/detail.rs).
@@ -201,8 +209,78 @@ const app = {
 
   // A new linear or radial gradient mask (L, R), as its Masking tile makes one.
   newMask(kind) {
-    if (this.ui.panel !== 'masking') this.setUi({ panel: 'masking', tool: '' });
+    if (this.ui.panel !== 'masking') this.showPanel('masking');
     Masking.createMask(this, kind);
+  },
+
+  // The right panel, worked as LightCraft's tool strip and panel keys work it
+  // (`UiState::toggle_panel` / `leave_tool` in state.rs): a panel's button or key shows it and
+  // remembers what the column showed before; pressed again, it puts that back, the shut column
+  // included. So the Edit button (or E) on Edit shuts the panel entirely and the photo takes its
+  // room, and a tool (Crop, Remove, Masking, Red Eye) closes to the panel it was opened from.
+  panelHistory: [],
+  togglePanel(id) {
+    const h = this.panelHistory;
+    let to;
+    if (this.ui.panel === id) {
+      const top = h.at(-1);
+      if (top?.opened === id) {
+        h.pop();
+        to = top.before;
+      } else to = TOOLS.includes(id) ? 'edit' : 'none';
+    } else {
+      if (h.length >= TOGGLE_HISTORY) h.shift();
+      h.push({ opened: id, before: this.ui.panel });
+      to = id;
+    }
+    this.setUi({ panel: to, tool: '' });
+  },
+  // Panel `id` shown another way (a key that picks a tool, the white balance picker…): a tool is
+  // remembered as a toggle would be; any other panel forgets the toggles.
+  showPanel(id, patch = {}) {
+    if (id !== this.ui.panel) {
+      if (TOOLS.includes(id)) {
+        if (this.panelHistory.length >= TOGGLE_HISTORY) this.panelHistory.shift();
+        this.panelHistory.push({ opened: id, before: this.ui.panel });
+      } else this.panelHistory = [];
+    }
+    this.setUi({ tool: '', ...patch, panel: id });
+  },
+  // Close the tool on show (Done, Return, Esc, a double-click in the crop): back to the panel it
+  // was opened from (shut, when the panel was shut), else Edit.
+  leaveTool() {
+    const top = this.panelHistory.at(-1);
+    let to = 'edit';
+    if (top?.opened === this.ui.panel) {
+      this.panelHistory.pop();
+      to = TOOLS.includes(top.before) ? 'edit' : top.before;
+    }
+    this.setUi({ panel: to, tool: '' });
+  },
+  // F8 (`view.rightPanel`): shut the panel, and bring the same one back next time (Edit when
+  // none was shut). A tool in use ends, as closing its panel does.
+  toggleRightPanel() {
+    if (this.ui.panel !== 'none') {
+      this.panelHidden = this.ui.panel;
+      this.setUi({ panel: 'none', tool: this.ui.tool === 'wbPicker' ? 'wbPicker' : '' });
+    } else {
+      this.setUi({ panel: this.panelHidden || 'edit', tool: '' });
+      this.panelHidden = null;
+    }
+  },
+  // Shift+Tab (`view.allPanels`): shut the panel and the filmstrip, remembering which were shown;
+  // again, bring back exactly those (the usual ones when nothing was).
+  toggleAllPanels() {
+    if (this.ui.panel !== 'none' || this.ui.filmstrip) {
+      this.allHidden = { panel: this.ui.panel, filmstrip: this.ui.filmstrip };
+      if (this.ui.panel !== 'none') this.panelHidden = this.ui.panel;
+      this.setUi({ panel: 'none', filmstrip: false, tool: '' });
+    } else {
+      const was = this.allHidden || { panel: 'edit', filmstrip: true };
+      this.allHidden = null;
+      this.panelHidden = null;
+      this.setUi({ panel: was.panel, filmstrip: was.filmstrip, tool: '' });
+    }
   },
 
   // The keys of shortcut `id` (SHORTCUTS), and `label` (translated) with them, for a tooltip.
@@ -266,6 +344,15 @@ let shownKey = null;
 function renderPanel(force = false) {
   const body = $('panelBody');
   const s = app.state;
+  const shut = app.ui.panel === 'none';
+  document.body.classList.toggle('panel-shut', shut);
+  if (shut && s?.photo) {
+    body.replaceChildren();
+    shownKey = null;
+    app.binders = [];
+    app.onHistogram = null;
+    return;
+  }
   if (!s?.photo) {
     body.replaceChildren(emptyPanel());
     shownKey = null;
@@ -309,7 +396,7 @@ function renderStrip() {
       b.dataset.panel = id;
       b.disabled = !has;
       b.innerHTML = svg(p.icon, 22);
-      b.addEventListener('click', () => app.setUi({ panel: app.ui.panel === id && id !== 'edit' ? 'edit' : id, tool: '' }));
+      b.addEventListener('click', () => app.togglePanel(id));
       strip.append(b);
     }
   });
@@ -354,6 +441,24 @@ function buildBars() {
   $('filmBtn').innerHTML = svg('filmstrip', 18);
   setTip($('filmBtn'), t('Filmstrip'), app.keysOf('filmstrip'), { name: true });
   $('filmBtn').addEventListener('click', () => app.setUi({ filmstrip: !app.ui.filmstrip }));
+  // (phones) the panel's grab handle: a tap or a swipe down shuts the panel, as the active tool's
+  // button does; a tool's button brings it back
+  const grip = $('panelGrip');
+  grip.setAttribute('aria-label', t('Close Panel'));
+  let swipe = null;
+  grip.addEventListener('pointerdown', (e) => {
+    swipe = { y: e.clientY, done: false };
+    grip.setPointerCapture(e.pointerId);
+  });
+  grip.addEventListener('pointermove', (e) => {
+    if (!swipe || swipe.done || e.clientY - swipe.y < 24) return;
+    swipe.done = true;
+    if (app.ui.panel !== 'none') app.toggleRightPanel();
+  });
+  grip.addEventListener('pointerup', () => setTimeout(() => (swipe = null), 0));
+  grip.addEventListener('click', () => {
+    if (!swipe?.done && app.ui.panel !== 'none') app.toggleRightPanel();
+  });
   setTip($('openBtn'), t('Open'), app.keysOf('open'));
   setTip($('undoBtn'), t('Undo'), app.keysOf('undo'), { name: true });
   setTip($('redoBtn'), t('Redo'), app.keysOf('redo'), { name: true });
@@ -724,7 +829,9 @@ const has = () => !!app.state?.photo;
 const editing = () => has() && !app.ui.fullscreen;
 const inPanel = (...ids) => () => editing() && ids.includes(app.ui.panel);
 const notOnSlider = () => !document.activeElement?.closest?.('input, [role=slider], .lc-slider');
-const togglePanel = (id) => () => app.setUi({ panel: app.ui.panel === id && id !== 'edit' ? 'edit' : id, tool: '' });
+const togglePanel = (id) => () => app.togglePanel(id);
+// (Shift+Tab moves the keyboard focus back while a control has it)
+const unfocused = () => has() && !app.ui.fullscreen && [document.body, null].includes(document.activeElement);
 const layout = (k) => () => app.setUi({ beforeAfter: app.ui.beforeAfter === k ? 'single' : k });
 const next = (list, cur) => list[(list.indexOf(cur) + 1) % list.length];
 const step = (d) => {
@@ -764,8 +871,8 @@ const SHORTCUTS = {
   auto: ['Shift+A', editing, () => app.autoSettings()],
   bw: ['V', editing, () => app.run('develop.treatment', {})],
   reset: ['Cmd+Shift+R', editing, () => app.run('develop.reset', {})],
-  wbPicker: ['W', editing, () => app.setUi({ panel: 'edit', tool: app.ui.tool === 'wbPicker' ? '' : 'wbPicker' })],
-  done: ['Enter', inPanel('crop'), () => app.setUi({ panel: 'edit', tool: '' })],
+  wbPicker: ['W', editing, () => app.showPanel('edit', { tool: app.ui.tool === 'wbPicker' ? '' : 'wbPicker' })],
+  done: ['Enter', inPanel('crop'), () => app.leaveTool()],
   swapAspect: ['X', inPanel('crop'), () => app.run('crop.rotateAspect')],
   lockAspect: ['A', inPanel('crop'), () => app.run('crop.aspect', { aspect: 'toggle' })],
   cropOverlay: ['Shift+O', inPanel('crop'), () => app.setUi({ cropOverlay: next(Crop.OVERLAYS.map(([k]) => k), app.ui.cropOverlay) })],
@@ -775,7 +882,7 @@ const SHORTCUTS = {
   deleteMask: ['Delete', () => inPanel('masking')() && app.state.tools.activeMask != null, () => app.run('mask.delete', { id: app.state.tools.activeMask })],
   toolOverlay: ['Shift+H', inPanel('remove', 'masking'), () => app.setUi({ toolOverlay: next(['auto', 'always', 'selected', 'never'], app.ui.toolOverlay) })],
   maskOverlay: ['O', inPanel('masking'), () => app.setUi({ maskOverlayOn: !app.ui.maskOverlayOn }, { render: true })],
-  brush: ['B', editing, () => app.setUi({ panel: 'masking', tool: 'brush', brush: { ...app.ui.brush, erase: false } })],
+  brush: ['B', editing, () => app.showPanel('masking', { tool: 'brush', brush: { ...app.ui.brush, erase: false } })],
   linear: ['L', editing, () => app.newMask('linear')],
   radial: ['R', editing, () => app.newMask('radial')],
   brushSmaller: ['[', inPanel('remove', 'masking'), () => resizeBrush(1 / 1.2, 0)],
@@ -783,6 +890,8 @@ const SHORTCUTS = {
   featherLess: ['Shift+[', inPanel('remove', 'masking'), () => resizeBrush(1, -10)],
   featherMore: ['Shift+]', inPanel('remove', 'masking'), () => resizeBrush(1, 10)],
   createVersion: ['Cmd+Shift+S', editing, () => History.createVersion(app)],
+  rightPanel: ['F8', editing, () => app.toggleRightPanel()],
+  allPanels: ['Shift+Tab', unfocused, () => app.toggleAllPanels()],
 };
 
 function wireInput() {
@@ -803,7 +912,7 @@ function wireInput() {
       // Esc leaves full screen, puts the picked tool down, then closes a tool panel
       if (app.ui.fullscreen) app.setFullscreen(false);
       else if (app.ui.tool) app.setUi({ tool: '' });
-      else if (app.ui.panel !== 'edit') app.setUi({ panel: 'edit' });
+      else if (TOOLS.includes(app.ui.panel)) app.leaveTool();
       return;
     }
     // Show Original while \ is held

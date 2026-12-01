@@ -11,7 +11,7 @@ export const touchOnly = () => matchMedia('(pointer: coarse)').matches && !match
 
 const GLYPH = { Cmd: '⌘', Shift: '⇧', Alt: '⌥', Ctrl: '⌃' };
 const WORD = { Cmd: 'Ctrl', Shift: 'Shift', Alt: 'Alt', Ctrl: 'Ctrl' };
-const KEY_NAMES = { Enter: MAC ? '↩' : 'Enter', Esc: 'Esc', Left: '←', Right: '→', Delete: MAC ? '⌫' : 'Delete', Space: MAC ? 'Space' : 'Space' };
+const KEY_NAMES = { Enter: MAC ? '↩' : 'Enter', Esc: 'Esc', Left: '←', Right: '→', Delete: MAC ? '⌫' : 'Delete', Space: MAC ? 'Space' : 'Space', Tab: MAC ? '⇥' : 'Tab' };
 
 function parse(spec) {
   const parts = spec.split('+');
@@ -31,7 +31,7 @@ export function keyText(spec) {
 // character, so they follow the keyboard layout as LightCraft's do.
 const CODES = { '[': 'BracketLeft', ']': 'BracketRight', '\\': 'Backslash', '/': 'Slash', '=': 'Equal', '-': 'Minus', '0': 'Digit0' };
 for (let i = 1; i <= 9; i++) CODES[String(i)] = `Digit${i}`;
-const KEYS = { Enter: ['Enter'], Esc: ['Escape'], Left: ['ArrowLeft'], Right: ['ArrowRight'], Delete: ['Backspace', 'Delete'], Space: [' '] };
+const KEYS = { Enter: ['Enter'], Esc: ['Escape'], Left: ['ArrowLeft'], Right: ['ArrowRight'], Delete: ['Backspace', 'Delete'], Space: [' '], Tab: ['Tab'] };
 
 // Whether keydown `e` is `spec`, modifiers exactly.
 export function matches(e, spec) {

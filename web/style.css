@@ -135,6 +135,9 @@ button, input, select { font: inherit; color: inherit; }
 .histogram { display: block; width: 100%; height: 96px; background: #262626; border-bottom: 1px solid var(--divider); }
 .panel-body { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding-bottom: max(40px, env(safe-area-inset-bottom)); }
 .lc-empty-panel { padding: 40px 24px; text-align: center; }
+/* shut (the active tool's button again, F8, Shift+Tab): only the tool strip stays, the photo takes the room */
+body.panel-shut .panel { display: none; }
+.panel-grip { display: none; }
 
 /* ---------------------------------------------------------------- tool strip */
 .strip {
@@ -377,6 +380,12 @@ body.fullview .toast { bottom: calc(max(16px, env(safe-area-inset-bottom)) + 64p
   .stage-col { flex: 1 1 auto; min-height: 34dvh; }
   .panel { width: auto; flex: 0 0 auto; height: 44dvh; border-left: 0; border-top: 1px solid var(--divider); }
   .panel-tabs, .histogram { display: none; }
+  /* a bottom sheet's grab handle: a tap or a swipe down shuts the panel and the photo takes the room */
+  .panel-grip {
+    display: block; flex: 0 0 auto; position: relative; width: 100%; height: 20px; padding: 0;
+    border: 0; background: var(--chrome); cursor: pointer; touch-action: none;
+  }
+  .panel-grip::before { content: ""; position: absolute; left: 50%; top: 8px; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--text-disabled); }
   .strip {
     width: auto; flex: 0 0 auto; flex-direction: row; justify-content: space-around;
     padding: 4px max(8px, env(safe-area-inset-left)) max(4px, env(safe-area-inset-bottom));

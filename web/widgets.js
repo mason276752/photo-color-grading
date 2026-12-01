@@ -70,8 +70,19 @@ export function snap(spec, v) {
 
 // ------------------------------------------------------------------ slider
 
+// Shift-drag = fine adjustment, as LightCraft's sliders (`pointer_edit` / `fine_drag_value` in
+// widgets.rs): the thumb moves a tenth of the pointer's travel along the track, from where it is
+// (pressing Shift mid-drag doesn't make it jump, releasing it lets the thumb follow the pointer
+// again), and the unrounded position is kept, so a slow drag adds up instead of rounding back to
+// the same step on every move.
+const FINE = 0.1;
+// the travel under which a press counts as a click
+const CLICK_SLOP = 3;
+// the thumb's diameter (style.css): the track the thumb's centre travels is the input less that
+const THUMB = 14;
+
 // A LightCraft slider row. Double-click the label (or the track) to reset; click the value to
-// type one. `on` gets ('begin' | 'drag' | 'end' | 'set' | 'reset', value).
+// type one; Shift-drag to fine-adjust. `on` gets ('begin' | 'drag' | 'end' | 'set' | 'reset', value).
 export class Slider {
   constructor(spec, { label, enabled = true, value, on }) {
     this.spec = spec;
@@ -96,23 +107,73 @@ export class Slider {
     this.setSpec(spec);
     this.setEnabled(enabled);
 
-    this.range.addEventListener('pointerdown', () => {
+    // The browser's own slider drags without Shift. With Shift held, the moves below set the value
+    // and whatever the browser's slider does meanwhile (jumping to the pointer) is undone.
+    this.range.addEventListener('pointerdown', (e) => {
       if (this.disabled) return;
       this.dragging = true;
+      this.drag = { id: e.pointerId, x: e.clientX, travel: 0, shift: e.shiftKey, fine: null, jump: null };
+      // (anywhere on the page: the pointer needn't stay on the thin track)
+      window.addEventListener('pointermove', move);
+      window.addEventListener('pointerup', release);
+      window.addEventListener('pointercancel', release);
       this.on('begin', this.value);
     });
+    // after the browser slider's own `change`, which comes with the release
+    const release = (e) => {
+      if (e.pointerId === this.drag?.id) setTimeout(finish, 0);
+    };
+    const move = (e) => {
+      const d = this.drag;
+      if (!this.dragging || !d || e.pointerId !== d.id) return;
+      const dx = e.clientX - d.x;
+      d.x = e.clientX;
+      d.travel += Math.abs(dx);
+      d.shift = e.shiftKey;
+      if (!e.shiftKey) {
+        d.fine = null;
+        return;
+      }
+      // the kept position, unless the value has moved off it meanwhile
+      const step = this.spec.step || 1e-9;
+      const kept = d.fine != null && Math.abs(snap(this.spec, this.valueAt(d.fine)) - this.value) < step / 2;
+      const width = Math.max(1, this.range.getBoundingClientRect().width - THUMB);
+      d.fine = Math.min(1, Math.max(0, (kept ? d.fine : this.position(this.value)) + (dx / width) * FINE));
+      const v = snap(this.spec, this.valueAt(d.fine));
+      const changed = Math.abs(v - this.value) > 1e-9;
+      this.value = v;
+      this.show();
+      if (changed) this.on('drag', v);
+    };
     const finish = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', release);
+      window.removeEventListener('pointercancel', release);
       if (!this.dragging) return;
+      const d = this.drag;
+      // a Shift-click on the track still moves the thumb there, as a click does
+      if (d?.shift && d.travel < CLICK_SLOP && d.jump != null && Math.abs(d.jump - this.value) > 1e-9) {
+        this.value = d.jump;
+        this.show();
+      }
       this.dragging = false;
+      this.drag = null;
       this.on('end', this.value);
     };
+    const fine = () => this.dragging && this.drag?.shift;
     this.range.addEventListener('input', () => {
+      if (fine()) {
+        this.drag.jump ??= this.fromRange();
+        this.show();
+        return;
+      }
       this.value = this.fromRange();
       this.show();
       if (this.dragging) this.on('drag', this.value);
     });
     this.range.addEventListener('change', () => {
-      this.value = this.fromRange();
+      // (a fine value can lie between the browser slider's own steps: keep it)
+      if (!fine()) this.value = this.fromRange();
       this.show();
       if (this.dragging) finish();
       else this.on('set', this.value);
@@ -169,6 +230,28 @@ export class Slider {
     const raw = Number(this.range.value);
     const v = Array.isArray(table) && table.length > 1 ? table[Math.round(raw)] : raw;
     return snap(this.spec, v);
+  }
+
+  // Where on the track (0…1) value `v` sits, and the value at track position `p`, not yet on the
+  // steps (`ControlSpec::position` / `value_at`; a non-linear track has its `positions` table,
+  // the value at every thousandth of the track, read between its entries).
+  position(v) {
+    const { min, max, positions: table } = this.spec;
+    if (!(Array.isArray(table) && table.length > 1)) return Math.min(1, Math.max(0, (v - min) / (max - min || 1)));
+    const n = table.length - 1;
+    if (v <= table[0]) return 0;
+    if (v >= table[n]) return 1;
+    const i = Math.max(0, this.toRange(v) - 1);
+    const a = table[i], b = table[i + 1];
+    return (i + (b > a ? (v - a) / (b - a) : 0)) / n;
+  }
+
+  valueAt(p) {
+    const { min, max, positions: table } = this.spec;
+    if (!(Array.isArray(table) && table.length > 1)) return min + p * (max - min);
+    const x = p * (table.length - 1);
+    const i = Math.min(table.length - 2, Math.floor(x));
+    return table[i] + (table[i + 1] - table[i]) * (x - i);
   }
 
   toRange(v) {
