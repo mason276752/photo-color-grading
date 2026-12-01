@@ -47,6 +47,15 @@ const P = {
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
   more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
+  // the Edit categories on phones (Light, Color, Effects, Detail, Optics, Calibration) and Auto / Reset
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/>',
+  thermo: '<path d="M14 14.6V4.5a2 2 0 0 0-4 0v10.1a4 4 0 1 0 4 0z"/><path d="M12 9v7"/>',
+  effects: '<rect x="3" y="4" width="18" height="16" rx="1.5"/><rect x="6.5" y="7.5" width="11" height="9" rx="4"/>',
+  detail: '<path d="M12 3.5 20.5 20h-17z"/>',
+  optics: '<circle cx="12" cy="12" r="9"/><path d="M14.3 3.3 9 12.5M20.7 9.5H10.2M18.4 18.2l-5-9.1M9.7 20.7 15 11.5M3.3 14.5h10.5M5.6 5.8l5 9.1"/>',
+  calibration: '<path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/>',
+  wand: '<path d="m4 20 10.5-10.5 2 2L6 22z" transform="translate(0 -2)"/><path d="M17 3v3M15.5 4.5h3M20 9v2M19 10h2M10.5 4v2M9.5 5h2"/>',
+  reset: '<path d="M4.5 12a7.5 7.5 0 1 0 2.2-5.3"/><path d="M4.5 4v4h4"/>',
 };
 
 export function svg(name, size = 20) {

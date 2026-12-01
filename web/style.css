@@ -20,6 +20,7 @@
   --thumb: #a0a0a0;
   --thumb-hover: #e0e0e0;
   --accent: #0165dd;
+  --pick: #f0f0f0;
   --focus: #5aa0ff;
   --panel-w: 290px;
   --strip-w: 48px;
@@ -135,9 +136,39 @@ button, input, select { font: inherit; color: inherit; }
 .histogram { display: block; width: 100%; height: 96px; background: #262626; border-bottom: 1px solid var(--divider); }
 .panel-body { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding-bottom: max(40px, env(safe-area-inset-bottom)); }
 .lc-empty-panel { padding: 40px 24px; text-align: center; }
+
+/* the profile browser (panels/profiles.rs): thumbnails of the photo with each profile, by group */
+.lc-profiles-head { display: flex; align-items: center; gap: 6px; height: 46px; padding: 0 12px; }
+.lc-profiles-title { font-size: 15px; font-weight: 600; color: var(--text); }
+.lc-profiles-now { display: flex; align-items: center; gap: 14px; height: 34px; padding: 0 22px 0 24px; min-width: 0; }
+.lc-profiles-now-label { color: var(--text-dim); font-size: 13px; }
+.lc-profiles-now-name { color: var(--text-label); font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lc-profiles-group {
+  display: flex; align-items: center; gap: 6px; width: 100%; height: 32px; padding: 0 22px 0 14px;
+  border: 0; background: transparent; color: var(--text-label); font-size: 13px; font-weight: 600; cursor: pointer;
+}
+.lc-profiles-group-title { flex: 1; text-align: left; }
+.lc-profiles-group-count { color: var(--text-dim); font-size: 12px; font-weight: 400; }
+.lc-profiles-grid { display: grid; grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr)); gap: 6px 8px; padding: 0 22px 10px; }
+.lc-profile {
+  display: flex; flex-direction: column; gap: 5px; min-width: 0; padding: 0; border: 0; background: transparent;
+  color: var(--text-label); text-align: left; cursor: pointer; -webkit-touch-callout: none;
+}
+.lc-profile-thumb { display: block; width: 100%; aspect-ratio: 4 / 3; border-radius: 3px; background: var(--canvas); outline: 1px solid transparent; }
+.lc-profile:hover .lc-profile-thumb { outline-color: var(--text-dim); }
+.lc-profile.applied .lc-profile-thumb { outline: 2px solid var(--pick); outline-offset: 1px; }
+.lc-profile-name { padding: 0 2px; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lc-profile.applied .lc-profile-name { color: var(--text); }
+/* over the photo while a profile is previewed: which one */
+.hover-badge {
+  position: absolute; left: 50%; top: 10px; z-index: 4; transform: translateX(-50%); max-width: calc(100% - 24px);
+  padding: 4px 10px; border-radius: 4px; background: rgba(0,0,0,.65); color: var(--text); font-size: 12px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none;
+}
 /* shut (the active tool's button again, F8, Shift+Tab): only the tool strip stays, the photo takes the room */
 body.panel-shut .panel { display: none; }
 .panel-grip { display: none; }
+.panel-foot:empty { display: none; }
 
 /* ---------------------------------------------------------------- tool strip */
 .strip {
@@ -378,14 +409,37 @@ body.fullview .toast { bottom: calc(max(16px, env(safe-area-inset-bottom)) + 64p
 @media (max-width: 699px) {
   .workspace { flex-direction: column; }
   .stage-col { flex: 1 1 auto; min-height: 34dvh; }
-  .panel { width: auto; flex: 0 0 auto; height: 44dvh; border-left: 0; border-top: 1px solid var(--divider); }
-  .panel-tabs, .histogram { display: none; }
-  /* a bottom sheet's grab handle: a tap or a swipe down shuts the panel and the photo takes the room */
+  /* a low panel under a photo as wide as the screen: one Edit category at a time, the categories
+     in a row along the bottom (as phone photo editors have them), the tools under that */
+  .panel { width: auto; flex: 0 0 auto; height: auto; border-left: 0; border-top: 1px solid var(--divider); }
+  .panel-tabs, .histogram, .lc-panel-header { display: none; }
+  .panel-body { flex: 0 0 auto; box-sizing: border-box; height: var(--sheet-h, clamp(160px, 27dvh, 290px)); padding-bottom: 12px; }
+  /* a bottom sheet's grab handle: dragged, the panel taller or lower; tapped, or dragged down, shut */
   .panel-grip {
-    display: block; flex: 0 0 auto; position: relative; width: 100%; height: 20px; padding: 0;
-    border: 0; background: var(--chrome); cursor: pointer; touch-action: none;
+    display: block; flex: 0 0 auto; position: relative; width: 100%; height: 22px; padding: 0;
+    border: 0; background: var(--chrome); cursor: ns-resize; touch-action: none;
   }
-  .panel-grip::before { content: ""; position: absolute; left: 50%; top: 8px; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--text-disabled); }
+  .panel-grip::before { content: ""; position: absolute; left: 50%; top: 9px; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--text-disabled); }
+  .panel-foot { flex: 0 0 auto; border-top: 1px solid var(--divider); }
+  .lc-cats { display: flex; align-items: center; gap: 2px; padding: 5px 6px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+  .lc-cats::-webkit-scrollbar { display: none; }
+  .lc-cat {
+    /* (wide enough that the last category on screen shows only in part: the row scrolls) */
+    flex: 0 0 auto; min-width: 66px; height: 54px; padding: 0 8px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    border: 0; border-radius: 8px; background: transparent; color: var(--icon); cursor: pointer;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+  }
+  .lc-cat-label { font-size: 11px; line-height: 1; white-space: nowrap; }
+  .lc-cat[aria-selected="true"] { background: var(--pressed); color: var(--text); }
+  .lc-cat:active { background: var(--hover); }
+  .lc-cat-sep { flex: 0 0 1px; height: 30px; margin: 0 4px; background: var(--button-border); }
+  .lc-compact { padding-top: 4px; }
+  /* messages over the photo's top, clear of the panel and the tools */
+  body:not(.fullview) .toast { top: calc(env(safe-area-inset-top) + 56px); bottom: auto; transform: translate(-50%, -20px); }
+  body:not(.fullview) .toast.show { transform: translate(-50%, 0); }
+  /* the curve no taller than the panel */
+  .lc-compact .lc-curve canvas { max-width: min(100%, var(--sheet-h, 26dvh)); margin: 0 auto; }
   .strip {
     width: auto; flex: 0 0 auto; flex-direction: row; justify-content: space-around;
     padding: 4px max(8px, env(safe-area-inset-left)) max(4px, env(safe-area-inset-bottom));

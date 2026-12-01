@@ -16,6 +16,7 @@ import * as Remove from './panels/remove.js';
 import * as Masking from './panels/masking.js';
 import * as RedEye from './panels/redeye.js';
 import * as History from './panels/history.js';
+import { ProfileThumbs } from './panels/profiles.js';
 
 const $ = (id) => document.getElementById(id);
 const BUILD = new URL(import.meta.url).searchParams.get('v') || '';
@@ -65,14 +66,20 @@ const UI_DEFAULTS = {
   showOriginal: false,
   fullscreen: false,
   filmstrip: true,
+  // phones: the Edit category on show, and the panel's height (0: the default) as its grab handle left it
+  editTab: 'light',
+  sheetH: 0,
+  // the profile browser in the Edit panel's place (desktops), and its groups folded shut
+  profileBrowser: false,
+  profileGroupsClosed: [],
 };
 
 function loadUi() {
   try {
     const saved = JSON.parse(localStorage.getItem('pcg:ui') || '{}');
     // (the panel shut stays shut, as LightCraft keeps it; a tool doesn't come back)
-    const panel = saved.panel === 'none' ? 'none' : 'edit';
-    return { ...UI_DEFAULTS, ...saved, panel, tool: '', showOriginal: false, fullscreen: false, brush: { ...UI_DEFAULTS.brush, ...(saved.brush || {}) } };
+    const panel = saved.panelShut ? 'none' : 'edit';
+    return { ...UI_DEFAULTS, ...saved, panel, tool: '', profileBrowser: false, showOriginal: false, fullscreen: false, brush: { ...UI_DEFAULTS.brush, ...(saved.brush || {}) } };
   } catch {
     return { ...UI_DEFAULTS };
   }
@@ -230,6 +237,18 @@ const app = {
     this.toolReturn = null;
     this.setUi({ panel: to, tool: '' });
   },
+  // The profile the mouse rests on in the profile browser: the photo shows with it, nothing
+  // committed, its name over the photo (LightCraft's hover preview); `null`: the photo as it is.
+  hoveredProfile: null,
+  hoverProfile(id, label = '') {
+    if (id === this.hoveredProfile) return;
+    this.hoveredProfile = id;
+    const badge = $('hoverBadge');
+    const lead = t('Profile:');
+    badge.textContent = id ? `${lead}${/[：:]$/.test(lead) && !/：$/.test(lead) ? ' ' : ''}${label}` : '';
+    badge.hidden = !id;
+    this.engine.invalidate();
+  },
   // Shut the panel, remembering it for F8. A tool in use ends, as closing its panel does.
   shutPanel() {
     if (this.ui.panel === 'none') return;
@@ -309,7 +328,7 @@ const app = {
 function saveUi() {
   try {
     const { panel, tool, showOriginal, ...keep } = app.ui;
-    localStorage.setItem('pcg:ui', JSON.stringify(keep));
+    localStorage.setItem('pcg:ui', JSON.stringify({ ...keep, panelShut: panel === 'none' }));
   } catch {
     // storage blocked: the page still works, it just forgets
   }
@@ -319,12 +338,17 @@ function saveUi() {
 
 let shownKey = null;
 function renderPanel(force = false) {
+  if (force && app.hoveredProfile) app.hoverProfile(null);
   const body = $('panelBody');
+  const foot = $('panelFoot');
   const s = app.state;
   const shut = app.ui.panel === 'none';
   document.body.classList.toggle('panel-shut', shut);
+  document.body.classList.toggle('compact', app.compact);
+  applySheet();
   if (shut && s?.photo) {
     body.replaceChildren();
+    foot.replaceChildren();
     shownKey = null;
     app.binders = [];
     app.onHistogram = null;
@@ -332,11 +356,12 @@ function renderPanel(force = false) {
   }
   if (!s?.photo) {
     body.replaceChildren(emptyPanel());
+    foot.replaceChildren();
     shownKey = null;
     return;
   }
   const p = PANELS[app.ui.panel] || PANELS.edit;
-  const key = `${app.ui.panel}|${p.module.structure(s, app.ui)}`;
+  const key = `${app.ui.panel}|${app.compact}|${p.module.structure(s, app.ui)}`;
   if (!force && key === shownKey) {
     for (const b of app.binders) b(s);
     return;
@@ -347,9 +372,20 @@ function renderPanel(force = false) {
   app.binders = [];
   app.onHistogram = null;
   const root = el('div', `panel-${app.ui.panel}`);
-  p.render(app, root);
+  foot.replaceChildren();
+  p.render(app, root, { foot });
   body.replaceChildren(root);
-  body.scrollTop = scroll;
+  // (another Edit category starts at its top too)
+  body.scrollTop = app.compact && app.ui.panel === 'edit' && shownTab !== app.ui.editTab ? 0 : scroll;
+  shownTab = app.ui.editTab;
+}
+let shownTab = null;
+
+// Phones: the panel's height, as its grab handle left it (else the stylesheet's).
+function applySheet() {
+  const h = app.ui.sheetH;
+  if (h > 0) document.body.style.setProperty('--sheet-h', `${Math.min(h, Math.round(innerHeight * 0.7))}px`);
+  else document.body.style.removeProperty('--sheet-h');
 }
 
 function emptyPanel() {
@@ -418,23 +454,42 @@ function buildBars() {
   $('filmBtn').innerHTML = svg('filmstrip', 18);
   setTip($('filmBtn'), t('Filmstrip'), app.keysOf('filmstrip'), { name: true });
   $('filmBtn').addEventListener('click', () => app.setUi({ filmstrip: !app.ui.filmstrip }));
-  // (phones) the panel's grab handle: a tap or a swipe down shuts the panel, as the active tool's
-  // button does; a tool's button brings it back
+  // (phones) the panel's grab handle, as a bottom sheet's: dragged, it makes the panel taller or
+  // lower (and the photo the other way); dragged nearly to the bottom, or tapped, it shuts the
+  // panel. A tool's button brings the panel back.
   const grip = $('panelGrip');
   grip.setAttribute('aria-label', t('Close Panel'));
-  let swipe = null;
+  let pull = null;
+  const sheetMax = () => Math.round(innerHeight * 0.7);
   grip.addEventListener('pointerdown', (e) => {
-    swipe = { y: e.clientY, done: false };
+    pull = { id: e.pointerId, y: e.clientY, h: $('panelBody').getBoundingClientRect().height, moved: false };
     grip.setPointerCapture(e.pointerId);
   });
   grip.addEventListener('pointermove', (e) => {
-    if (!swipe || swipe.done || e.clientY - swipe.y < 24) return;
-    swipe.done = true;
-    if (app.ui.panel !== 'none') app.toggleRightPanel();
+    if (!pull || e.pointerId !== pull.id) return;
+    const dy = e.clientY - pull.y;
+    if (!pull.moved && Math.abs(dy) < 6) return;
+    pull.moved = true;
+    document.body.style.setProperty('--sheet-h', `${Math.max(0, Math.min(sheetMax(), pull.h - dy))}px`);
   });
-  grip.addEventListener('pointerup', () => setTimeout(() => (swipe = null), 0));
-  grip.addEventListener('click', () => {
-    if (!swipe?.done && app.ui.panel !== 'none') app.toggleRightPanel();
+  grip.addEventListener('pointerup', (e) => {
+    const p = pull;
+    pull = null;
+    if (!p || e.pointerId !== p.id) return;
+    const h = p.h - (e.clientY - p.y);
+    if (!p.moved) app.shutPanel();
+    else if (h < 90) {
+      applySheet();
+      app.shutPanel();
+    } else app.setUi({ sheetH: Math.round(Math.min(sheetMax(), Math.max(120, h))) });
+  });
+  grip.addEventListener('pointercancel', () => {
+    pull = null;
+    applySheet();
+  });
+  // (the keyboard's Enter or Space on it)
+  grip.addEventListener('click', (e) => {
+    if (e.detail === 0) app.shutPanel();
   });
   setTip($('openBtn'), t('Open'), app.keysOf('open'));
   setTip($('undoBtn'), t('Undo'), app.keysOf('undo'), { name: true });
@@ -890,6 +945,7 @@ function wireInput() {
       if (app.ui.fullscreen) app.setFullscreen(false);
       else if (app.ui.tool) app.setUi({ tool: '' });
       else if (TOOLS.includes(app.ui.panel)) app.leaveTool();
+      else if (app.ui.panel === 'edit' && app.ui.profileBrowser) app.setUi({ profileBrowser: false });
       return;
     }
     // Show Original while \ is held
@@ -950,6 +1006,16 @@ function wireInput() {
 // ------------------------------------------------------------------ start
 
 async function start() {
+  // phones (a narrow window): the panel under the photo, one Edit category at a time
+  const narrow = matchMedia('(max-width: 699px)');
+  app.compact = narrow.matches;
+  narrow.addEventListener('change', () => {
+    app.compact = narrow.matches;
+    if (!app.film) return;
+    app.film.render(app.state);
+    renderPanel(true);
+    renderBars();
+  });
   await loadLanguage(BUILD);
   document.documentElement.lang = lang;
   for (const n of document.querySelectorAll('[data-t]')) n.textContent = t(n.dataset.t);
@@ -960,15 +1026,17 @@ async function start() {
   app.tools = new Tools(app);
   app.stage = new Stage(app, $('stage'));
   app.film = new Film(app);
+  app.profiles = new ProfileThumbs(app);
   wireCopyPaste(app);
   app.engine = new Engine({
     build: BUILD,
-    views: () => [...app.stage.views(), ...app.film.views()],
+    views: () => [...app.stage.views(), ...app.film.views(), ...app.profiles.views()],
     onState: (s) => applyState(s),
     onFrames: (frames) => {
       const thumbs = frames.filter((f) => f.key.startsWith('thumb:'));
       thumbs.forEach((f) => app.film.onFrame(f));
-      const views = frames.filter((f) => !f.key.startsWith('thumb:'));
+      frames.filter((f) => f.key.startsWith('variant:')).forEach((f) => app.profiles.onFrame(f));
+      const views = frames.filter((f) => !f.key.startsWith('thumb:') && !f.key.startsWith('variant:'));
       if (views.length) app.stage.onFrames(views);
       renderBars();
     },
@@ -998,7 +1066,7 @@ async function start() {
   try {
     app.catalog = await app.engine.start();
     for (const c of [...app.catalog.controls, ...app.catalog.indexed]) app.specs.set(c.id, c);
-    app.engine.more = () => app.film.more();
+    app.engine.more = () => app.film.more() || app.profiles.more();
     // everything LightCraft imports (its own list), AVIF through the browser's decoder, and image/*
     // so phones offer their photo library
     $('fileInput').accept = ['image/*', 'image/heic', 'image/heif', 'image/avif', app.catalog.accept, '.avif', '.AVIF'].filter(Boolean).join(',');

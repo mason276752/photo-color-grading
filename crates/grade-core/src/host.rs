@@ -50,6 +50,8 @@ pub struct Host {
     camera: String,
     stages: StageCacheHandle,
     before_stages: StageCacheHandle,
+    /// The view of the photo with a hovered profile (its own cache, so the edit's isn't thrown away)
+    hover_stages: StageCacheHandle,
 }
 
 impl Default for Host {
@@ -72,6 +74,7 @@ impl Host {
             camera: String::new(),
             stages: Arc::default(),
             before_stages: Arc::default(),
+            hover_stages: Arc::default(),
         }
     }
 
@@ -147,6 +150,7 @@ impl Host {
         self.camera = upstream::camera_of(&mut self.session);
         self.stages = Arc::default();
         self.before_stages = Arc::default();
+        self.hover_stages = Arc::default();
         Ok(())
     }
 
@@ -230,9 +234,15 @@ impl Host {
         })
     }
 
-    /// Render the open photo: `{w, h, draft?, before?, applyCrop?, overlay?}`, or a filmstrip
-    /// thumbnail: `{thumb: id, edge}`.
+    /// Render the open photo: `{w, h, draft?, before?, applyCrop?, overlay?, profile?}` (`profile`:
+    /// with that profile instead of its own, for the profile browser's hover), a filmstrip thumbnail:
+    /// `{thumb: id, edge}`, or the open photo with a profile, small: `{variant: profile, edge}`.
     pub fn render(&mut self, req: &Value) -> Result<View, String> {
+        if let Some(profile) = req.get("variant").and_then(Value::as_str) {
+            let edge = req.get("edge").and_then(Value::as_u64).unwrap_or(256) as usize;
+            let id = self.photo()?;
+            return upstream::profile_thumbnail(&mut self.session, id, profile, edge);
+        }
         if let Some(t) = req.get("thumb").and_then(Value::as_u64) {
             let edge = req.get("edge").and_then(Value::as_u64).unwrap_or(256) as usize;
             if !self.visit.contains(&upstream::photo_id(t)) {
@@ -242,7 +252,13 @@ impl Host {
         }
         let id = self.photo()?;
         let req = upstream::ViewRequest::from_json(req);
-        let stages = if req.before { self.before_stages.clone() } else { self.stages.clone() };
+        let stages = if req.before {
+            self.before_stages.clone()
+        } else if req.profile.is_some() {
+            self.hover_stages.clone()
+        } else {
+            self.stages.clone()
+        };
         upstream::render_view(&mut self.session, id, &req, &stages)
     }
 

@@ -10,6 +10,7 @@ import {
   bandColor, checkbox, divider, dropdown, el, flyout, groupTabs, iconButton, padded, row, section, segmented, subTitle, textButton,
 } from '../widgets.js';
 import { controlSlider, oklch } from './common.js';
+import * as Profiles from './profiles.js';
 
 const BANDS = ['red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta'];
 const BAND_NAMES = ['Red', 'Orange', 'Yellow', 'Green', 'Aqua', 'Blue', 'Purple', 'Magenta'];
@@ -23,17 +24,136 @@ export function structure(state) {
   ]);
 }
 
-export function render(app, root) {
+// The sections, in LightCraft's order: id, title, the icon of its category on phones.
+const SECTIONS = [
+  ['light', 'Light', 'sun'],
+  ['color', 'Color', 'thermo'],
+  ['effects', 'Effects', 'effects'],
+  ['detail', 'Detail', 'detail'],
+  ['optics', 'Optics', 'optics'],
+  ['calibration', 'Calibration', 'calibration'],
+];
+
+export function render(app, root, { foot } = {}) {
   const { t, state, ui } = app;
   const d = state.settings;
   const sl = (id, opts) => controlSlider(app, id, opts);
   const add = (box, ...ids) => ids.forEach((id) => box.append(sl(id) || ''));
+  const bw = d.treatment === 'bw';
+  const fly = (box, id, title, icon, body) =>
+    box.append(flyout({ id, title, icon, body, open: app.flyoutOpen(id), onToggle: () => app.toggleFlyout(id) }));
+
+  // the profile: LightCraft's profiles under their group headings (Basic, Film, …), each group once
+  const profile = (box) => {
+    const groups = [];
+    for (const p of app.catalog.profiles) {
+      let g = groups.find((x) => x.key === p.group);
+      if (!g) groups.push((g = { key: p.group, group: t(p.group), items: [] }));
+      g.items.push([p.id, t(p.name)]);
+    }
+    // and beside the menu, the grid button that opens the profile browser
+    const line = row(
+      dropdown(groups, d.profile?.id || 'lc.color', (id) => app.run('develop.profile', { id }), { label: t('Profile'), title: t('Profile') }),
+      el('span', 'grow'),
+      iconButton('profileGrid', t('Browse Profiles'), () => app.setUi({ profileBrowser: true })),
+    );
+    line.classList.add('lc-pad');
+    box.append(line);
+    if (d.profile?.id !== 'lc.color') box.append(sl('profile.amount') || '');
+  };
+
+  const bodies = {
+    light: (b) => {
+      add(b, 'light.exposure', 'light.contrast', 'light.highlights', 'light.shadows', 'light.whites', 'light.blacks');
+      fly(b, 'curve', 'Curve', 'curve', (f) => curveEditor(app, f));
+    },
+    color: (b) => {
+      const modes = app.catalog.wbModes.map((m) => [m.id, t(m.label)]).concat([['custom', t('Custom'), true]]);
+      const wb = row(
+        dropdown(modes, d.wb?.mode || 'asShot', (mode) => app.run('develop.wb', { mode }), { label: t('White Balance'), title: t('White Balance') }),
+        el('span', 'grow'),
+        iconButton('picker', app.tip('White Balance Selector', 'wbPicker'), () => app.setUi({ tool: ui.tool === 'wbPicker' ? '' : 'wbPicker' }), { active: ui.tool === 'wbPicker' }),
+      );
+      wb.classList.add('lc-pad');
+      b.append(wb);
+      app.bind((s) => wb.querySelector('.lc-dropdown').setValue(s.settings.wb?.mode || 'asShot'));
+      add(b, 'wb.temp', 'wb.tint', 'color.vibrance', 'color.saturation');
+      fly(b, 'mixer', bw ? 'B&W Mixer' : 'Color Mixer', 'radial', (f) => mixer(app, f));
+      fly(b, 'grading', 'Color Grading', 'gradeAll', (f) => grading(app, f));
+    },
+    effects: (b) => {
+      add(b, 'effects.texture', 'effects.clarity', 'effects.dehaze');
+      b.append(subTitle(t('Vignette')));
+      const styles = [['highlightPriority', t('Highlight')], ['colorPriority', t('Color')], ['paintOverlay', t('Paint')]];
+      const seg = segmented(styles, d.vignette?.style, (style) => app.run('develop.merge', { settings: { vignette: { style } }, label: 'Vignette' }));
+      b.append(padded(seg));
+      app.bind((s) => seg.querySelectorAll('button').forEach((x, i) => x.setAttribute('aria-pressed', String(styles[i][0] === s.settings.vignette?.style))));
+      const vig = (s) => (s.values['vignette.amount'] || 0) !== 0;
+      b.append(sl('vignette.amount') || '');
+      for (const id of ['vignette.midpoint', 'vignette.feather', 'vignette.roundness', 'vignette.highlights']) b.append(sl(id, { enabled: vig }) || '');
+      b.append(subTitle(t('Grain')));
+      const grain = (s) => (s.values['grain.amount'] || 0) !== 0;
+      b.append(sl('grain.amount') || '', sl('grain.size', { enabled: grain }) || '', sl('grain.roughness', { enabled: grain }) || '');
+    },
+    detail: (b) => {
+      const sharp = (s) => (s.values['detail.sharpenAmount'] || 0) > 0;
+      b.append(sl('detail.sharpenAmount') || '');
+      for (const id of ['detail.sharpenRadius', 'detail.sharpenDetail', 'detail.sharpenMasking']) b.append(sl(id, { enabled: sharp }) || '');
+      b.append(subTitle(t('Noise Reduction')));
+      add(b, 'detail.nrLuminance', 'detail.nrDetail', 'detail.nrContrast', 'detail.nrColor', 'detail.nrColorDetail', 'detail.nrColorSmoothness');
+      if (state.photo.raw) {
+        b.append(padded(checkbox(t('Remove Hot Pixels'), d.detail?.nr_outliers, (on) => app.run('develop.merge', { settings: { detail: { nr_outliers: on } }, label: 'Remove Hot Pixels' }))));
+      }
+    },
+    optics: (b) => {
+      const checks = padded(
+        checkbox(t('Remove Chromatic Aberration'), d.optics?.remove_ca, (on) => app.run('develop.merge', { settings: { optics: { remove_ca: on } }, label: 'Remove CA' })),
+        checkbox(t('Enable Lens Corrections'), d.optics?.lens_profile, (on) => app.run('develop.merge', { settings: { optics: { lens_profile: on } }, label: 'Lens Corrections' })),
+      );
+      b.append(checks);
+      if (d.optics?.lens_profile) {
+        const has = () => !!state.photo.lens;
+        b.append(sl('optics.profileDistortion', { enabled: has }) || '', sl('optics.profileVignetting', { enabled: has }) || '');
+      }
+      b.append(subTitle(t('Manual')));
+      add(b, 'optics.distortion', 'optics.vignetting');
+      b.append(sl('optics.vignettingMidpoint', { enabled: (s) => (s.values['optics.vignetting'] || 0) !== 0 }) || '');
+      fly(b, 'defringe', 'Defringe', 'picker', (f) => {
+        f.append(subTitle(t('Manual')));
+        const purple = (s) => (s.values['optics.defringePurple'] || 0) > 0;
+        const green = (s) => (s.values['optics.defringeGreen'] || 0) > 0;
+        f.append(sl('optics.defringePurple') || '', sl('optics.defringePurpleHueLo', { enabled: purple }) || '', sl('optics.defringePurpleHueHi', { enabled: purple }) || '');
+        f.append(sl('optics.defringeGreen') || '', sl('optics.defringeGreenHueLo', { enabled: green }) || '', sl('optics.defringeGreenHueHi', { enabled: green }) || '');
+        f.append(subTitle(t('Lateral Chromatic Aberration')));
+        add(f, 'optics.caRed', 'optics.caBlue');
+      });
+    },
+    calibration: (b) => {
+      b.append(subTitle(t('Shadows')));
+      add(b, 'calibration.shadowsTint');
+      for (const [title, k] of [['Red Primary', 'red'], ['Green Primary', 'green'], ['Blue Primary', 'blue']]) {
+        b.append(subTitle(t(title)));
+        add(b, `calibration.${k}Hue`, `calibration.${k}Sat`);
+      }
+    },
+  };
+  const sections = [...SECTIONS];
+  // controls LightCraft adds to these sections later appear here, under More, until the panel names them
+  const known = new Set(KNOWN);
+  const extra = app.catalog.controls.filter((c) => ['light', 'color', 'effects', 'vignette', 'grading', 'grain', 'detail', 'optics', 'calibration', 'curve', 'mixer'].includes(c.section) && !known.has(c.id) && !/^(hdr\.|enhance\.|optics\.ai|lensBlur\.)/.test(c.id));
+  if (extra.length) {
+    sections.push(['more', 'More', 'more']);
+    bodies.more = (b) => extra.forEach((c) => b.append(sl(c.id) || ''));
+  }
+
+  if (app.compact && foot) return renderCompact(app, root, foot, { sections, bodies, bw });
+  // the profile browser, in the panel's place until Back (or Esc)
+  if (ui.profileBrowser) return Profiles.render(app, root, { columns: 2, back: () => app.setUi({ profileBrowser: false }) });
 
   // camera and Edit header
   root.append(el('div', 'lc-camera', state.photo.camera || state.photo.name || ''));
   const head = el('div', 'lc-edit-head');
   head.append(el('div', 'lc-edit-title', t('Edit')));
-  const bw = d.treatment === 'bw';
   const buttons = row(
     textButton(t('Auto'), () => app.autoSettings(), { title: app.tip('Auto Settings', 'auto') }),
     textButton(t('B&W'), () => app.run('develop.treatment', {}), { active: bw, title: app.tip('Black & White', 'bw') }),
@@ -42,113 +162,68 @@ export function render(app, root) {
   );
   head.append(buttons);
   root.append(head, divider());
-
-  // profile
-  // LightCraft's profiles under their group headings (Basic, Film, …), each group once
-  const groups = [];
-  for (const p of app.catalog.profiles) {
-    let g = groups.find((x) => x.key === p.group);
-    if (!g) groups.push((g = { key: p.group, group: t(p.group), items: [] }));
-    g.items.push([p.id, t(p.name)]);
-  }
-  root.append(padded(dropdown(groups, d.profile?.id || 'lc.color', (id) => app.run('develop.profile', { id }), { label: t('Profile'), title: t('Profile') })));
-  if (d.profile?.id !== 'lc.color') root.append(sl('profile.amount') || '');
+  profile(root);
   root.append(divider());
-
-  const sec = (id, title, body) =>
+  for (const [id, title] of sections) {
     root.append(section({
-      id, title, body,
+      id, title, body: bodies[id],
       open: app.sectionOpen(id),
       enabled: !(d.disabled_sections || []).includes(id),
       onToggle: () => app.toggleSection(id),
-      onEye: (on) => app.run('develop.sectionEnabled', { section: id, enabled: on }),
+      onEye: id === 'more' ? null : (on) => app.run('develop.sectionEnabled', { section: id, enabled: on }),
     }));
-  const fly = (box, id, title, icon, body) =>
-    box.append(flyout({ id, title, icon, body, open: app.flyoutOpen(id), onToggle: () => app.toggleFlyout(id) }));
+  }
+}
 
-  sec('light', 'Light', (b) => {
-    add(b, 'light.exposure', 'light.contrast', 'light.highlights', 'light.shadows', 'light.whites', 'light.blacks');
-    fly(b, 'curve', 'Curve', 'curve', (f) => curveEditor(app, f));
-  });
+// Phones: one category at a time, as phone photo editors do. A row of categories along the bottom
+// (Auto first and Reset last, both actions), and above it only the chosen one's controls, so the
+// panel stays low and the photo keeps the width of the screen.
+function renderCompact(app, root, foot, { sections, bodies, bw }) {
+  const { t, state, ui } = app;
+  const d = state.settings;
+  const tabs = [...sections, ['profile', 'Profile', 'profileGrid']];
+  const current = tabs.some(([id]) => id === ui.editTab) ? ui.editTab : 'light';
+  root.classList.add('lc-compact');
+  root.dataset.tab = current;
 
-  sec('color', 'Color', (b) => {
-    const modes = app.catalog.wbModes.map((m) => [m.id, t(m.label)]).concat([['custom', t('Custom'), true]]);
-    const wb = row(
-      dropdown(modes, d.wb?.mode || 'asShot', (mode) => app.run('develop.wb', { mode }), { label: t('White Balance'), title: t('White Balance') }),
-      el('span', 'grow'),
-      iconButton('picker', app.tip('White Balance Selector', 'wbPicker'), () => app.setUi({ tool: ui.tool === 'wbPicker' ? '' : 'wbPicker' }), { active: ui.tool === 'wbPicker' }),
-    );
-    wb.classList.add('lc-pad');
-    b.append(wb);
-    app.bind((s) => wb.querySelector('.lc-dropdown').setValue(s.settings.wb?.mode || 'asShot'));
-    add(b, 'wb.temp', 'wb.tint', 'color.vibrance', 'color.saturation');
-    fly(b, 'mixer', bw ? 'B&W Mixer' : 'Color Mixer', 'radial', (f) => mixer(app, f));
-    fly(b, 'grading', 'Color Grading', 'gradeAll', (f) => grading(app, f));
-  });
-
-  sec('effects', 'Effects', (b) => {
-    add(b, 'effects.texture', 'effects.clarity', 'effects.dehaze');
-    b.append(subTitle(t('Vignette')));
-    const styles = [['highlightPriority', t('Highlight')], ['colorPriority', t('Color')], ['paintOverlay', t('Paint')]];
-    const seg = segmented(styles, d.vignette?.style, (style) => app.run('develop.merge', { settings: { vignette: { style } }, label: 'Vignette' }));
-    b.append(padded(seg));
-    app.bind((s) => seg.querySelectorAll('button').forEach((x, i) => x.setAttribute('aria-pressed', String(styles[i][0] === s.settings.vignette?.style))));
-    const vig = (s) => (s.values['vignette.amount'] || 0) !== 0;
-    b.append(sl('vignette.amount') || '');
-    for (const id of ['vignette.midpoint', 'vignette.feather', 'vignette.roundness', 'vignette.highlights']) b.append(sl(id, { enabled: vig }) || '');
-    b.append(subTitle(t('Grain')));
-    const grain = (s) => (s.values['grain.amount'] || 0) !== 0;
-    b.append(sl('grain.amount') || '', sl('grain.size', { enabled: grain }) || '', sl('grain.roughness', { enabled: grain }) || '');
-  });
-
-  sec('detail', 'Detail', (b) => {
-    const sharp = (s) => (s.values['detail.sharpenAmount'] || 0) > 0;
-    b.append(sl('detail.sharpenAmount') || '');
-    for (const id of ['detail.sharpenRadius', 'detail.sharpenDetail', 'detail.sharpenMasking']) b.append(sl(id, { enabled: sharp }) || '');
-    b.append(subTitle(t('Noise Reduction')));
-    add(b, 'detail.nrLuminance', 'detail.nrDetail', 'detail.nrContrast', 'detail.nrColor', 'detail.nrColorDetail', 'detail.nrColorSmoothness');
-    if (state.photo.raw) {
-      b.append(padded(checkbox(t('Remove Hot Pixels'), d.detail?.nr_outliers, (on) => app.run('develop.merge', { settings: { detail: { nr_outliers: on } }, label: 'Remove Hot Pixels' }))));
+  // the profiles as thumbnails of the photo: a tap applies one
+  if (current === 'profile') Profiles.render(app, root, { columns: 3 });
+  else {
+    // a section whose effect is off says so, with the eye to turn it on again
+    if (current !== 'more' && (d.disabled_sections || []).includes(current)) {
+      const off = row(iconButton('eyeOff', t('Show / hide'), () => app.run('develop.sectionEnabled', { section: current, enabled: true })), el('span', 'lc-hint', t('Show / hide')));
+      off.classList.add('lc-pad');
+      root.append(off);
     }
-  });
+    // Color starts with Black & White, as the phone editors have it
+    if (current === 'color') root.append(padded(row(textButton(t('B&W'), () => app.run('develop.treatment', {}), { active: bw, title: t('Black & White') }))));
+    bodies[current](root);
+  }
 
-  sec('optics', 'Optics', (b) => {
-    const checks = padded(
-      checkbox(t('Remove Chromatic Aberration'), d.optics?.remove_ca, (on) => app.run('develop.merge', { settings: { optics: { remove_ca: on } }, label: 'Remove CA' })),
-      checkbox(t('Enable Lens Corrections'), d.optics?.lens_profile, (on) => app.run('develop.merge', { settings: { optics: { lens_profile: on } }, label: 'Lens Corrections' })),
-    );
-    b.append(checks);
-    if (d.optics?.lens_profile) {
-      const has = () => !!state.photo.lens;
-      b.append(sl('optics.profileDistortion', { enabled: has }) || '', sl('optics.profileVignetting', { enabled: has }) || '');
+  const bar = el('div', 'lc-cats');
+  bar.setAttribute('role', 'tablist');
+  const item = (id, label, icon, onClick, { selected = false, action = false } = {}) => {
+    const b = el('button', `lc-cat${action ? ' action' : ''}`);
+    b.type = 'button';
+    if (id) b.dataset.tab = id;
+    if (!action) {
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', String(selected));
     }
-    b.append(subTitle(t('Manual')));
-    add(b, 'optics.distortion', 'optics.vignetting');
-    b.append(sl('optics.vignettingMidpoint', { enabled: (s) => (s.values['optics.vignetting'] || 0) !== 0 }) || '');
-    fly(b, 'defringe', 'Defringe', 'picker', (f) => {
-      f.append(subTitle(t('Manual')));
-      const purple = (s) => (s.values['optics.defringePurple'] || 0) > 0;
-      const green = (s) => (s.values['optics.defringeGreen'] || 0) > 0;
-      f.append(sl('optics.defringePurple') || '', sl('optics.defringePurpleHueLo', { enabled: purple }) || '', sl('optics.defringePurpleHueHi', { enabled: purple }) || '');
-      f.append(sl('optics.defringeGreen') || '', sl('optics.defringeGreenHueLo', { enabled: green }) || '', sl('optics.defringeGreenHueHi', { enabled: green }) || '');
-      f.append(subTitle(t('Lateral Chromatic Aberration')));
-      add(f, 'optics.caRed', 'optics.caBlue');
-    });
+    b.innerHTML = svg(icon, 22);
+    b.append(el('span', 'lc-cat-label', t(label)));
+    b.addEventListener('click', onClick);
+    return b;
+  };
+  bar.append(item(null, 'Auto', 'wand', () => app.autoSettings(), { action: true }), el('span', 'lc-cat-sep'));
+  for (const [id, title, icon] of tabs) bar.append(item(id, title, icon, () => app.setUi({ editTab: id, tool: '' }), { selected: id === current }));
+  bar.append(el('span', 'lc-cat-sep'), item(null, 'Reset', 'reset', () => app.run('develop.reset', {}), { action: true }));
+  foot.append(bar);
+  // the chosen category in view
+  requestAnimationFrame(() => {
+    const sel = bar.querySelector('[aria-selected=true]');
+    if (sel) bar.scrollLeft = Math.max(0, sel.offsetLeft - (bar.clientWidth - sel.offsetWidth) / 2);
   });
-
-  sec('calibration', 'Calibration', (b) => {
-    b.append(subTitle(t('Shadows')));
-    add(b, 'calibration.shadowsTint');
-    for (const [title, k] of [['Red Primary', 'red'], ['Green Primary', 'green'], ['Blue Primary', 'blue']]) {
-      b.append(subTitle(t(title)));
-      add(b, `calibration.${k}Hue`, `calibration.${k}Sat`);
-    }
-  });
-
-  // controls LightCraft adds to these sections later appear here, under More, until the panel names them
-  const known = new Set(KNOWN);
-  const extra = app.catalog.controls.filter((c) => ['light', 'color', 'effects', 'vignette', 'grain', 'detail', 'optics', 'calibration', 'curve', 'mixer', 'grading'].includes(c.section) && !known.has(c.id) && !/^(hdr\.|enhance\.|optics\.ai|lensBlur\.)/.test(c.id));
-  if (extra.length) sec('more', 'More', (b) => extra.forEach((c) => b.append(sl(c.id) || '')));
 }
 
 // ------------------------------------------------------------------------------- tone curve

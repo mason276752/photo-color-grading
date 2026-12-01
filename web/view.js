@@ -71,7 +71,10 @@ export class Stage {
       const w = Math.max(16, Math.min(MAX_SIDE, Math.round(b.w * dpr * k)));
       const h = Math.max(16, Math.min(MAX_SIDE, Math.round(b.h * dpr * k)));
       const v = { key, w, h, before: key === 'before', applyCrop };
-      if (key === 'after') {
+      if (key === 'after' && this.app.hoveredProfile) {
+        // a profile the mouse rests on in the profile browser: the photo with it, nothing committed
+        v.profile = this.app.hoveredProfile;
+      } else if (key === 'after') {
         const o = this.app.overlayFor();
         if (o) v.overlay = o;
         // masks live on the photo before lens / perspective corrections: the tools need that warp

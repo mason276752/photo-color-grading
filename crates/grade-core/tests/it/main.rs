@@ -261,6 +261,33 @@ fn before_and_draft_renders() {
     assert!(after.iter().sum::<f64>() > before.iter().sum::<f64>());
 }
 
+/// The profile browser: each profile as a small render of the photo, and the photo with the
+/// hovered one; neither changes the edit.
+#[test]
+fn profile_thumbnails_and_the_hover_preview_leave_the_edit_alone() {
+    let mut h = open();
+    run(&mut h, "develop.set", json!({"control": "light.exposure", "value": 0.5}));
+    let before = h.state()["settings"].clone();
+    let grey = |m: [f64; 3]| (m[0] - m[1]).abs() + (m[1] - m[2]).abs();
+    let color = means(&mut h, view());
+    let mono = means(&mut h, json!({"w": 96, "h": 96, "profile": "lc.mono"}));
+    assert!(grey(color) > 5.0 && grey(mono) < 1.0, "the hover preview is the photo with Monochrome: {color:?} vs {mono:?}");
+    let thumb = h.render(&json!({"variant": "lc.mono", "edge": 48})).expect("a profile thumbnail");
+    assert!(thumb.width.max(thumb.height) <= 48 && thumb.width > 0);
+    let n = (thumb.width * thumb.height) as f64;
+    let mut m = [0.0; 3];
+    for px in thumb.pixels.as_chunks::<4>().0 {
+        for c in 0..3 {
+            m[c] += px[c] as f64 / n;
+        }
+    }
+    assert!(grey(m) < 1.0, "the Monochrome thumbnail is grey: {m:?}");
+    // the edit (its exposure included) is as it was, and the plain render too
+    assert_eq!(h.state()["settings"], before);
+    assert_eq!(means(&mut h, view()), color);
+    assert!(h.render(&json!({"variant": "no.such.profile", "edge": 48})).is_err());
+}
+
 #[test]
 fn export_encodes_the_edit() {
     let mut h = open();

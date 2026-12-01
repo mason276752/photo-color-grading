@@ -63,7 +63,8 @@ export class Film {
 
   render(state) {
     const film = state?.film || [];
-    this.root.hidden = !this.app.ui.filmstrip || !film.length;
+    // (on a phone, a filmstrip of one photo would only take the photo's room)
+    this.root.hidden = !this.app.ui.filmstrip || film.length < (this.app.compact ? 2 : 1);
     const ids = film.map((c) => c.id);
     if (ids.join() !== this.order.join()) {
       for (const [id, c] of this.cells) if (!ids.includes(id)) c.cell.remove(), this.cells.delete(id);
@@ -212,6 +213,6 @@ export function renderCopyPaste(app) {
   btn.textContent = app.t(clip ? 'Paste Edit Settings' : 'Copy Edit Settings');
   document.getElementById('copyGearBtn').disabled = !has;
   const film = document.getElementById('filmBtn');
-  film.disabled = !has;
+  film.disabled = !has || (app.compact && (app.state?.film || []).length < 2);
   film.setAttribute('aria-pressed', String(!!app.ui.filmstrip));
 }

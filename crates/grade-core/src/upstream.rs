@@ -342,6 +342,32 @@ pub fn wb_modes_json() -> Vec<Value> {
     WbMode::ALL.iter().filter(|m| **m != WbMode::Custom).map(|m| json!({"id": m, "label": m.label()})).collect()
 }
 
+/// Photo `id`'s settings with profile `profile` instead of its own, at 100 % unless it is the
+/// applied one, as LightCraft's profile browser shows a profile (`with_profile_id` in
+/// panels/profiles.rs).
+fn with_profile(s: &Session, id: PhotoId, profile: &str) -> Result<lightcraft_engine::develop::DevelopSettings, String> {
+    if lightcraft_engine::presets::profile(profile).is_none() {
+        return Err(format!("no profile {profile}"));
+    }
+    let mut d = (*s.develop_of(id).ok_or("no such photo")?).clone();
+    if d.profile.id != profile {
+        d.profile.id = profile.to_string();
+        d.profile.amount = 100.0;
+    }
+    Ok(d)
+}
+
+/// A thumbnail of photo `id` with profile `profile` instead of its own, `edge` pixels on its long
+/// side: a cell of the profile browser (`Session::variant_job`, cached under the settings).
+pub fn profile_thumbnail(s: &mut Session, id: PhotoId, profile: &str, edge: usize) -> Result<View, String> {
+    let settings = with_profile(s, id, profile)?;
+    let job = s.variant_job(id, &settings, edge).ok_or("no such photo")?;
+    let result = job.run();
+    s.accept(&result);
+    let img = result.rendered?.image;
+    Ok(View { width: img.width, height: img.height, pixels: img.data.into_flattened(), map: json!({}) })
+}
+
 /// The built-in profiles (looks), as `[{id, name, group}]`.
 pub fn profiles_json() -> Vec<Value> {
     lightcraft_engine::presets::PROFILES.iter().map(|p| json!({"id": p.id, "name": p.name, "group": p.group})).collect()
@@ -371,6 +397,9 @@ pub struct ViewRequest {
     pub overlay: Overlay,
     /// Also sample the lens / perspective warp ([`warp_grid`]), for drawing masks.
     pub warp_grid: bool,
+    /// The photo with this profile instead of its own, nothing committed: the profile browser's
+    /// preview while a profile is hovered (LightCraft's `request_hover` in panels/detail.rs).
+    pub profile: Option<String>,
 }
 
 impl ViewRequest {
@@ -385,6 +414,7 @@ impl ViewRequest {
             apply_crop: b("applyCrop", true),
             overlay: v.get("overlay").map(overlay_from_json).unwrap_or_default(),
             warp_grid: b("warpGrid", false),
+            profile: v.get("profile").and_then(Value::as_str).map(str::to_string),
         }
     }
 }
@@ -429,7 +459,14 @@ pub struct View {
 /// Render photo `id` as `req` asks. `stages` keeps the intermediate results of this view, so a
 /// slider drag only redoes what the changed setting feeds.
 pub fn render_view(s: &mut Session, id: PhotoId, req: &ViewRequest, stages: &Arc<StageCache>) -> Result<View, String> {
-    let job = if req.before { s.render_job(id, req.w, req.h, true, req.apply_crop) } else { s.loupe_job(id, req.w, req.h, req.apply_crop) };
+    let job = match req.profile.as_deref() {
+        Some(profile) if !req.before => {
+            let settings = with_profile(s, id, profile)?;
+            s.preview_job(id, req.w, req.h, req.apply_crop, &settings)
+        }
+        _ if req.before => s.render_job(id, req.w, req.h, true, req.apply_crop),
+        _ => s.loupe_job(id, req.w, req.h, req.apply_crop),
+    };
     let mut job = job.ok_or("no such photo")?.with_overlay(req.overlay);
     if req.draft {
         job = job.draft();

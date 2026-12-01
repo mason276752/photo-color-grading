@@ -235,6 +235,51 @@ try {
     await page.getByRole('button', { name: 'B&W', exact: true }).click();
     await idle(page);
 
+    // the profile browser (LightCraft's): the photo with each profile as a thumbnail; resting the
+    // mouse on one shows the photo with it, nothing committed; a click applies it
+    {
+      await page.getByRole('button', { name: 'Browse Profiles', exact: true }).click();
+      await idle(page);
+      const profiles = await page.evaluate(() => window.photoGrading.catalog.profiles.length);
+      check((await page.locator('.lc-profile').count()) === profiles, `profile browser: every profile has a cell (${profiles})`);
+      await page.waitForFunction(() => [...document.querySelectorAll('.lc-profile-thumb')].every((c) => {
+        const d = c.getContext('2d').getImageData(c.width >> 1, c.height >> 1, 1, 1).data;
+        return d[3] > 0;
+      }), null, { timeout: 60_000 }).then(() => check(true, 'profile browser: every cell shows the photo with its profile'), () => check(false, 'profile browser: every cell shows the photo with its profile'));
+      const mono = await page.evaluate(() => {
+        const c = document.querySelector('.lc-profile[data-profile="lc.mono"] canvas');
+        const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        let spread = 0;
+        for (let i = 0; i < d.length; i += 4) spread += Math.abs(d[i] - d[i + 2]);
+        return spread / (d.length / 4);
+      });
+      check(mono < 3, 'profile browser: the Monochrome thumbnail is grey');
+      await page.screenshot({ path: `${OUT}/profiles.png` });
+      const colour = await means(page);
+      const box = await page.locator('.lc-profile[data-profile="lc.mono"]').boundingBox();
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 3);
+      await idle(page);
+      const hover = await means(page);
+      check(Math.abs(hover[0] - hover[2]) < 2 && Math.abs(colour[0] - colour[2]) > 10, 'profile browser: resting the mouse on Monochrome shows the photo in it');
+      check((await page.locator('#hoverBadge').isVisible()) && /Monochrome/.test(await page.locator('#hoverBadge').textContent()), 'profile browser: the photo says which profile it shows');
+      check(await state(page, '(s) => (s.settings.profile?.id || "lc.color") === "lc.color"'), 'profile browser: hovering commits nothing');
+      await page.screenshot({ path: `${OUT}/profile-hover.png` });
+      await page.mouse.move(box.x - 200, box.y);
+      await idle(page);
+      // (in colour again; within a few levels, as a JPEG decoded at another of the engine's source sizes is)
+      const gone = await means(page);
+      check(Math.abs(gone[0] - gone[2]) > 10 && Math.abs(sum(gone) - sum(colour)) < 10 && (await page.locator('#hoverBadge').isHidden()) && !(await page.evaluate(() => window.photoGrading.hoveredProfile)), 'profile browser: the mouse gone, the photo is as it was');
+      await page.click('.lc-profile[data-profile="lc.vivid"]');
+      await idle(page);
+      check(await state(page, '(s) => s.settings.profile?.id === "lc.vivid" && s.history.history.at(-1) !== undefined'), 'profile browser: a click applies the profile');
+      check(await page.locator('.lc-profile[data-profile="lc.vivid"].applied').isVisible(), 'profile browser: the applied profile is marked');
+      await page.getByRole('button', { name: 'Back to Edit', exact: true }).click();
+      await idle(page);
+      check(await page.locator('[data-control="light.exposure"]').isVisible(), 'profile browser: Back returns to Edit');
+      await page.click('#undoBtn');
+      await idle(page);
+    }
+
     // the point curve: lift the middle
     await flyout(page, 'curve');
     await page.click('.lc-curve-ch:nth-child(2)');
@@ -707,10 +752,44 @@ try {
     check(stage.y + stage.height <= panel.y + 1 && panel.y + panel.height <= stripBox.y + 1, 'phone: photo, then the panel, then the tools along the bottom');
     check(stripBox.width > stripBox.height, 'phone: the tool strip runs across');
     check((await page.locator('[data-control="light.exposure"] .lc-slider-label').textContent()) === '曝光', 'phone: LightCraft’s own translation (曝光)');
+    // a low panel: the photo has most of the screen, as wide as the screen
+    check(stage.width >= 389 && stage.height > 844 * 0.42 && panel.height < 844 * 0.42, `phone: the photo takes most of the screen (${Math.round(stage.width)}×${Math.round(stage.height)}, panel ${Math.round(panel.height)} px)`);
+    check(await page.locator('#filmstrip').isHidden(), 'phone: no filmstrip for a single photo');
+    // one Edit category at a time, picked in the row under it
+    const cats = await page.locator('.lc-cat[role=tab]').evaluateAll((b) => b.map((x) => x.dataset.tab));
+    check(['light', 'color', 'effects', 'detail', 'optics', 'calibration', 'profile'].every((c) => cats.includes(c)), `phone: the categories (${cats.join(', ')})`);
+    check((await page.locator('[data-control="wb.temp"]').count()) === 0 && (await page.locator('.lc-cat[aria-selected=true]').getAttribute('data-tab')) === 'light', 'phone: Light shows only its own controls');
     await page.screenshot({ path: `${OUT}/phone.png` });
+    await page.tap('.lc-cat[data-tab=color]');
+    await idle(page);
+    check((await page.locator('[data-control="wb.temp"]').isVisible()) && (await page.locator('[data-control="light.exposure"]').count()) === 0, 'phone: Color shows the white balance, and not Light’s controls');
+    await page.screenshot({ path: `${OUT}/phone-color.png` });
+    await page.tap('.lc-cat[data-tab=detail]');
+    await idle(page);
+    check(await page.locator('[data-control="detail.sharpenAmount"]').isVisible(), 'phone: Detail shows sharpening');
+    // the Profile category: the profiles as thumbnails, three to a row; a tap applies one
+    await page.tap('.lc-cat[data-tab=profile]');
+    await idle(page);
+    const row3 = await page.locator('.lc-profile').evaluateAll((c) => c.slice(0, 3).map((x) => Math.round(x.getBoundingClientRect().top)));
+    check(row3.length === 3 && new Set(row3).size === 1, 'phone: Profile shows the profiles three to a row');
+    await page.waitForFunction(() => document.querySelectorAll('.lc-profile-thumb').length && [...document.querySelectorAll('.lc-profile-thumb')].slice(0, 6).every((c) => c.getContext('2d').getImageData(c.width >> 1, c.height >> 1, 1, 1).data[3] > 0), null, { timeout: 60_000 }).catch(() => {});
+    await page.screenshot({ path: `${OUT}/phone-profiles.png` });
+    await page.tap('.lc-profile[data-profile="lc.mono"]');
+    await idle(page);
+    check(await state(page, '(s) => s.settings.profile?.id === "lc.mono"'), 'phone: a tap on a profile applies it');
+    await page.click('#undoBtn');
+    await idle(page);
+    const steps = await state(page, '(s) => s.history.history.length');
+    await page.tap('.lc-cat.action >> nth=0');
+    await idle(page);
+    check(await state(page, `(s) => s.history.history.length === ${steps + 1}`), 'phone: Auto, first in the row, applies the automatic settings');
+    await page.click('#undoBtn');
+    await idle(page);
+    await page.tap('.lc-cat[data-tab=light]');
+    await idle(page);
     await page.tap('.strip-btn[data-panel=crop]');
     await idle(page);
-    check(await page.locator('.lc-panel-header', { hasText: '裁切' }).isVisible(), 'phone: the Crop tool opens');
+    check(await page.locator('.panel-crop').isVisible(), 'phone: the Crop tool opens');
     check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'phone: no sideways scrolling');
     await page.screenshot({ path: `${OUT}/phone-crop.png` });
     // Show Original on a phone: a tap shows it, the next tap the edit again; an edit meanwhile too
@@ -725,7 +804,7 @@ try {
     check(await page.evaluate(() => !window.photoGrading.ui.showOriginal), 'phone: the next tap shows the edit again');
     await page.tap('#originalBtn');
     await idle(page);
-    await page.tap('.lc-edit-head button >> nth=1');
+    await page.tap('.lc-cat.action >> nth=0');
     await idle(page);
     check(await page.evaluate(() => !window.photoGrading.ui.showOriginal && document.querySelector('.pane-before').hidden), 'phone: an edit while the original shows brings the edit back');
     check(!(await page.getAttribute('#undoBtn', 'title')).includes('Z'), 'phone: no key hints in the tooltips');
@@ -756,12 +835,25 @@ try {
       check(!(await shown()), 'phone: after switching tools, one tap on the active one shuts the panel');
       await page.tap('.strip-btn[data-panel=edit]');
       await idle(page);
-      const grip = await page.locator('#panelGrip').boundingBox();
-      await drag(page, { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 }, { x: grip.x + grip.width / 2, y: grip.y + 80 }, 8);
+      // the grab handle drags the panel taller (and the photo lower); dragged near the bottom, shut
+      const bodyH = () => page.evaluate(() => document.getElementById('panelBody').getBoundingClientRect().height);
+      const b0 = await bodyH();
+      let grip = await page.locator('#panelGrip').boundingBox();
+      await drag(page, { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 }, { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 - 150 }, 8);
       await idle(page);
-      check(!(await shown()), 'phone: a swipe down on the grab handle shuts it');
+      const b1 = await bodyH();
+      check(Math.abs(b1 - b0 - 150) < 4 && (await state(page, `(s, app) => app.ui.sheetH === ${Math.round(b1)}`)), `phone: dragging the grab handle up makes the panel taller (${Math.round(b0)} → ${Math.round(b1)} px), and it stays so`);
+      grip = await page.locator('#panelGrip').boundingBox();
+      await drag(page, { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 }, { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 + 120 }, 8);
+      await idle(page);
+      check((await shown()) && Math.abs((await bodyH()) - (b1 - 120)) < 4, 'phone: dragging it down makes the panel lower');
+      grip = await page.locator('#panelGrip').boundingBox();
+      await drag(page, { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 }, { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 + 400 }, 8);
+      await idle(page);
+      check(!(await shown()), 'phone: dragging it down to the bottom shuts the panel');
       await page.tap('.strip-btn[data-panel=edit]');
       await idle(page);
+      await page.evaluate(() => window.photoGrading.setUi({ sheetH: 0 }));
     }
 
     // export on a phone: one tap, the default options, no dialog
