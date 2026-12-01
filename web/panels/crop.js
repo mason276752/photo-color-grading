@@ -63,7 +63,7 @@ export function render(app, root) {
     el('span', 'grow'),
     dropdown(OVERLAYS.map(([k, l]) => [k, t(l)]), ui.cropOverlay, (o) => app.setUi({ cropOverlay: o }), { label: t('Overlay'), title: app.tip('Cycle Crop Overlay', 'cropOverlay') }),
   )));
-  root.append(padded(textButton(t('Done'), () => app.setUi({ panel: 'edit', tool: '' }), { active: true, title: app.tip('Done', 'done') })));
+  root.append(padded(textButton(t('Done'), () => app.leaveTool(), { active: true, title: app.tip('Done', 'done') })));
   root.append(divider(), panelHeader(app, 'Geometry'));
   root.append(padded(dropdown(UPRIGHT.map(([k, l]) => [k, t(l)]), d.geometry?.upright || 'off', (mode) => app.run('geometry.upright', { mode }).then((r) => r?.note && app.toast(r.note)), { label: t('Perspective Correction'), title: t('Perspective Correction') })));
   if (d.geometry?.upright && d.geometry.upright !== 'off') {

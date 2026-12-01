@@ -1,4 +1,0 @@
-[submodule "lightcraft"]
-	path = lightcraft
-	url = https://github.com/storytold/lightcraft
-	shallow = true

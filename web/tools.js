@@ -224,7 +224,7 @@ export class Tools {
   // Double-click: inside the crop box applies the crop (`tool.done`), as Return does.
   doubleClick(stage, p) {
     if (this.kind() !== 'crop') return false;
-    if (this.insideCrop(stage, stage.toNorm(p))) this.app.setUi({ panel: 'edit', tool: '' });
+    if (this.insideCrop(stage, stage.toNorm(p))) this.app.leaveTool();
     return true;
   }
 

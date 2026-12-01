@@ -18,6 +18,11 @@
 - 底部的「顯示原始照片」與「編輯前／後」（左右並排、上下並排、左右分割、上下分割，分割線可拖曳）。
   電腦：按住按鈕或按住 `\` 顯示原圖。手機：點一下顯示原圖、再點一下回到編輯後；中間若有任何編輯（拉滑桿、自動、切換照片…）也會自動回到編輯後。
 - 在照片上拖曳來調整右側滑桿：曲線與混色器的**目標調整**（⊙↕）、白平衡與點色彩、色彩範圍的**滴管**。
+- **收起右側面板**（像 LightCraft 一樣只留工具列）：再按一次目前面板在工具列上的圖示（或它的快捷鍵，例如 `E`），
+  不管之前切換過哪些功能，都一次整個收起，照片佔滿空間；按任一圖示就打開那個面板。
+  工具（裁切、移除、遮色片、紅眼）按「完成」、`↩` 或 `Esc` 結束時，回到開啟它之前的面板。
+  `F8` 收起／展開面板（展開時回到收起前的面板），`⇧⇥` 連底片列一起收起、再按一次全部恢復。
+  手機：點面板上方的把手或往下滑就收起，照片放大到整個畫面；點下方任一工具圖示再打開（再點一次目前的工具也會收起）。
 - **全螢幕預覽**（`F`，或底部的全螢幕按鈕）：只有照片、黑底；「顯示原始照片」與「編輯前／後」照樣可用，`Esc` 離開。
   瀏覽器支援時進入真正的全螢幕；iPhone 的 Safari 沒有網頁全螢幕，改成填滿整個視窗。
 - 復原／重做（每次拖曳是一個步驟）、直方圖、滾輪／雙指縮放與平移、筆刷大小 `[`／`]`（羽化 `Shift`＋`[`／`]`）。
@@ -44,8 +49,17 @@
   | B／L／R | 筆刷／線性漸層／放射狀漸層遮色片 | O | 遮色片覆蓋 |
   | `[`／`]` | 筆刷縮小／放大（⇧ 改羽化） | ⌫ | 刪除選取的斑點／遮色片 |
   | ⇧H | 切換工具覆蓋 | ⌘⇧S | 建立版本 |
+  | F8 | 收起／展開右側面板 | ⇧⇥ | 收起／展開所有面板（含底片列；焦點不在按鈕或滑桿上時） |
 
   （Windows／Linux 上 ⌘ 為 Ctrl、⌥ 為 Alt、⇧ 為 Shift。）
+
+  拖曳時的微調，與 LightCraft 相同：
+
+  | 拖曳時按住 | 效果 |
+  |---|---|
+  | ⇧（拖滑桿） | 微調：只移動滑鼠距離的十分之一，從目前位置開始（不會跳到滑鼠處），慢慢拖也會累積；拖到一半按下或放開都可以 |
+  | ⌥（拖曲線的點或參數曲線的區域） | 微調：十分之一 |
+  | ⌥／⇧／⌘（拖色輪） | 微調十分之一／固定色相／固定飽和度；拖到一半切換也不會跳 |
 - 介面語言跟著瀏覽器，直接使用 LightCraft 自己的翻譯檔（繁中、簡中、日文等 17 種）。
 - **多張照片**：一次開啟多個檔案（選取、拖放、貼上），下方的**底片列**顯示縮圖，可用底部按鈕或 `/` 開關。
   點一下切換照片，Cmd／Ctrl＋點選加減選取，Shift＋點選選取範圍（觸控：長按加減選取），`←`／`→` 切換、Cmd／Ctrl＋A 全選。
@@ -89,7 +103,7 @@ crates/grade-wasm     wasm-bindgen 包裝
 crates/grade-core     一個 LightCraft Session（這次開啟的照片＋儲存的資料庫），純 Rust，可在本機測試
  ├─ src/storage.rs    資料庫檔案的無損壓縮容器（自己的程式碼，不依賴 LightCraft）
  └─ src/upstream.rs   ★ 唯一呼叫 LightCraft 的檔案
-lightcraft/           上游 repo（git submodule，不修改）
+（LightCraft 本身不在 repo 裡：Cargo.toml 直接依賴上游 git repo 的 main，Cargo.lock 記錄確切的 commit）
 ```
 
 網頁裡的每個編輯動作，都是 LightCraft 引擎自己的**指令**：`develop.set`、`develop.targeted`、`develop.wbPick`、`curve.reset`、
@@ -105,10 +119,11 @@ lightcraft/           上游 repo（git submodule，不修改）
 2. **主要依賴上游最穩定的介面：指令。** LightCraft 規定「每個功能都要能透過自動化介面使用」，指令 id 與 JSON 參數是它給 AI 代理與控制通道用的公開介面。
    本專案把指令原封不動送進引擎（只開放編輯類的命名空間），上游新增參數或修正行為，網頁直接受益。
 3. **滑桿來自上游的控制項清單**（id、範圍、預設值、軌道顏色），**文字來自上游的翻譯檔**；上游新增的滑桿會出現在該區塊的「更多」裡。
-4. **相依版本跟上游一致。** `scripts/sync-lock.sh` 以上游的 `Cargo.lock` 為起點。
+4. **相依版本跟上游一致。** `scripts/sync-lock.sh` 以上游的 `Cargo.lock` 為起點；craft-libs 等上游再依賴的函式庫，
+   用的就是 LightCraft 自己鎖定的版本（上游測過的組合）。
 5. **照抄的部分會被追蹤。** 介面版面、手勢、少數 egui 介面才有的規則（JPEG 的相對白平衡刻度、遮色片控制點的幾何）是照 LightCraft 的
    `ui-egui` 實作的，註解都寫明出處；這些上游檔案列在 `scripts/upstream-watch.txt`，有變動時自動更新的報告會列出來。
-6. **自動更新與把關。** `.github/workflows/update-lightcraft.yml` 每天把 submodule 移到上游最新版 → 同步 `Cargo.lock` →
+6. **自動更新與把關。** `.github/workflows/update-lightcraft.yml` 每天把 `Cargo.lock` 裡的 LightCraft 移到上游最新的 commit → 同步上游的 `Cargo.lock` →
    本機測試（真的跑 LightCraft 指令：滑桿、遮色片、斑點、紅眼、裁切、目標調整、滴管、匯出、DNG RAW）→ 建置 wasm →
    用 Chrome 以滑鼠操作整個網頁（拖滑桿、拖曲線、拖色輪、在照片上裁切／塗抹／畫遮色片／框紅眼、歷史紀錄、版本、編輯前／後、匯出、RAW、手機版面）。
    全部通過才 commit 並發佈到 GitHub Pages；任何一步失敗就**不發佈**（網站維持在前一版），並開一個 `lightcraft-update` issue。
@@ -130,23 +145,24 @@ LightCraft 的 RAW 載入在「移除熱像素」開啟時（RAW 預設開啟）
 需要：Rust stable（≥ 1.95）、`wasm32-unknown-unknown` target、與 `Cargo.lock` 中 `wasm-bindgen` 版本相同的 wasm-bindgen-cli、Node 20 以上（只有測試需要）。
 
 ```sh
-git submodule update --init --depth 1
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.129 --locked   # 版本以 Cargo.lock 為準，build 腳本會提示
 
-cargo test -p grade-core          # 用 LightCraft 引擎跑的本機測試
+cargo test -p grade-core          # 用 LightCraft 引擎跑的本機測試（第一次會從 GitHub 抓 LightCraft）
 scripts/build-web.sh              # 輸出到 dist/（--dev：較快的除錯版）
 npm install && npm run serve      # http://127.0.0.1:8080/
 npm run test:e2e                  # 用本機 Chrome 操作整個網頁，截圖在 tests/e2e/out/
 npm run test:formats -- <資料夾>   # 用瀏覽器版 wasm 開啟資料夾裡每個檔案，列出開不了的（預設：範例格式）
 ```
 
-手動更新上游：`scripts/update-lightcraft.sh`（或 `release`、任一 ref），然後重跑上面的測試。
+手動更新上游：`scripts/update-lightcraft.sh`（或 `release`、任一 branch／tag／完整 commit），然後重跑上面的測試。
+想用本機改過的 LightCraft 開發：在 `Cargo.toml` 加上 `[patch."https://github.com/storytold/lightcraft"]`，把各個
+`lightcraft-*` 指到本機路徑（Cargo.toml 的註解有範例），不要提交這段。
 網址參數：`?lang=en`、`?lang=zh-Hant`、`?lang=ja`… 指定介面語言。
 
 ## 部署到 GitHub Pages
 
-1. 把這個 repo 推上 GitHub（`lightcraft/` 是 submodule，指向 `https://github.com/storytold/lightcraft`）。
+1. 把這個 repo 推上 GitHub（LightCraft 由 cargo 從 `https://github.com/storytold/lightcraft` 抓取，不需要 submodule）。
 2. Settings → Pages → Build and deployment → Source 選 **GitHub Actions**。
 3. 推到 `main` 會自動執行 `.github/workflows/site.yml`：建置、測試、發佈。
 4. 自動更新 workflow 會直接 push 到 `main`。如果 `main` 有分支保護，需要允許 `github-actions[bot]` 推送。

@@ -158,6 +158,76 @@ try {
     await idle(page);
     check(Math.abs(sum(await means(page)) - sum(base)) < 6, 'undo restores the photo');
 
+    // Shift-drag fine-adjusts a slider, as LightCraft's (`fine_drag_value`): a tenth of the
+    // pointer's travel, from where the thumb is (the press doesn't jump it to the pointer), adding
+    // up on a slow drag, and still following when the pointer drifts off the thin track
+    {
+      const range = page.locator('[data-control="light.exposure"] input[type=range]');
+      const box = await range.boundingBox();
+      const [min, max, step] = await range.evaluate((r) => [Number(r.min), Number(r.max), Number(r.step)]);
+      const perPx = (max - min) / (box.width - 14);
+      const exposure = () => state(page, '(s) => s.values["light.exposure"] ?? 0');
+      const y = box.y + box.height / 2;
+      const x0 = box.x + 7 + (box.width - 14) * ((0 - min) / (max - min));
+      await page.keyboard.down('Shift');
+      await page.mouse.move(x0 + 60, y);
+      await page.mouse.down();
+      check(Math.abs(await exposure()) < 1e-9, 'slider: a Shift-press on the track leaves the thumb where it is');
+      await page.mouse.move(x0 + 110, y + 40, { steps: 10 });
+      await page.mouse.move(x0 + 160, y + 40, { steps: 10 });
+      await page.mouse.up();
+      await page.keyboard.up('Shift');
+      await idle(page);
+      const fine = await exposure();
+      check(Math.abs(fine - 100 * perPx * 0.1) <= step * 1.01 && fine > 0, `slider: Shift-drag moves a tenth as far (${fine.toFixed(2)} EV for 100 px, ${(100 * perPx).toFixed(2)} without Shift)`);
+      check(await state(page, '(s) => s.history.history.length === 1 && s.history.history[0] === "Exposure"'), 'slider: the fine drag is one history step');
+      await page.click('#undoBtn');
+      await idle(page);
+      // a slow drag: every single-pixel move is less than a step, yet they add up
+      await page.keyboard.down('Shift');
+      await page.mouse.move(x0, y);
+      await page.mouse.down();
+      for (let i = 1; i <= 60; i++) await page.mouse.move(x0 + i, y);
+      await page.mouse.up();
+      await page.keyboard.up('Shift');
+      await idle(page);
+      const slow = await exposure();
+      check(perPx * 0.1 < step && slow > 0 && Math.abs(slow - 60 * perPx * 0.1) <= step * 1.01, `slider: a slow Shift-drag adds up (${slow.toFixed(2)} EV)`);
+      await page.click('#undoBtn');
+      await idle(page);
+      // Shift pressed mid-drag: the thumb carries on from where it is
+      await page.mouse.move(x0, y);
+      await page.mouse.down();
+      await page.mouse.move(x0 + 30, y, { steps: 5 });
+      await idle(page);
+      const before = await exposure();
+      await page.keyboard.down('Shift');
+      await page.mouse.move(x0 + 130, y, { steps: 10 });
+      await page.mouse.up();
+      await page.keyboard.up('Shift');
+      await idle(page);
+      const after = await exposure();
+      check(before > 0.5 && Math.abs(after - before - 100 * perPx * 0.1) <= step * 1.01, `slider: Shift pressed mid-drag goes on finely from there (${before.toFixed(2)} → ${after.toFixed(2)} EV)`);
+      await page.click('#undoBtn');
+      await idle(page);
+      // a Shift-click on the track is still a click: the thumb goes there
+      await page.keyboard.down('Shift');
+      await page.mouse.click(x0 + 60, y);
+      await page.keyboard.up('Shift');
+      await idle(page);
+      check(Math.abs((await exposure()) - 60 * perPx) <= step * 2.01, 'slider: a Shift-click moves the thumb to the click');
+      await page.click('#undoBtn');
+      await idle(page);
+      // the Kelvin track (not linear): position and value invert each other between the table's entries
+      const kelvin = await page.evaluate(async () => {
+        const { Slider } = await import(document.querySelector('script[type=module]')?.src.replace(/app\.js.*/, 'widgets.js') || './widgets.js');
+        const table = Array.from({ length: 1001 }, (_, i) => (i <= 500 ? 2000 + (i / 500) * 4500 : 6500 + 400 * (Math.exp(((i - 500) / 500) * 4.6) - 1)));
+        const s = new Slider({ id: 'k', label: 'K', min: 2000, max: table[1000], step: 1, default: 6500, positions: table }, { on() {} });
+        return [2000, 2345.6, 6500, 9876.5, 30000].map((v) => Math.abs(s.valueAt(s.position(v)) - v)).every((e) => e < 1e-6);
+      });
+      check(kelvin, 'slider: a non-linear track’s fine positions round-trip');
+    }
+
     await page.getByRole('button', { name: 'B&W', exact: true }).click();
     await idle(page);
     const grey = await means(page);
@@ -173,6 +243,15 @@ try {
     await idle(page);
     check(sum(await means(page)) > sum(base) + 20, 'dragging the tone curve brightens the photo');
     await page.click('#undoBtn');
+    await idle(page);
+    // ⌥-drag moves the point a tenth as far (LightCraft's point curve)
+    await page.keyboard.down('Alt');
+    await drag(page, { x: cv.x + cv.width / 2, y: cv.y + cv.height / 2 }, { x: cv.x + cv.width / 2, y: cv.y + cv.height * 0.3 });
+    await page.keyboard.up('Alt');
+    await idle(page);
+    const lifted = await state(page, '(s) => Object.values(s.settings.curve || {}).flat().filter((q) => q && q.x > 0.4 && q.x < 0.6).map((q) => q.y)');
+    check(lifted.length === 1 && lifted[0] > 0.505 && lifted[0] < 0.535, `tone curve: ⌥-drag lifts the point a tenth as far (${lifted.map((y) => y.toFixed(3))})`);
+    await page.click('#undoBtn');
     await flyout(page, 'curve');
     await idle(page);
 
@@ -182,6 +261,29 @@ try {
     await drag(page, { x: wh.x + wh.width / 2, y: wh.y + wh.height / 2 }, { x: wh.x + wh.width * 0.95, y: wh.y + wh.height / 2 });
     await idle(page);
     check(await state(page, '(s) => s.values["grading.midtones.sat"] > 50'), 'dragging the midtones wheel sets its colour');
+    {
+      const hs = () => state(page, '(s) => [s.values["grading.midtones.hue"], s.values["grading.midtones.sat"]]');
+      const [h0, s0] = await hs();
+      const c = { x: wh.x + wh.width / 2, y: wh.y + wh.height / 2 }, rad = wh.width / 2;
+      // Alt: the press at the top of the wheel leaves the puck; the drag moves it a tenth as far
+      await page.keyboard.down('Alt');
+      await drag(page, { x: c.x, y: c.y - rad * 0.9 }, { x: c.x - rad * 0.5, y: c.y - rad * 0.9 });
+      await page.keyboard.up('Alt');
+      await idle(page);
+      const [h1, s1] = await hs();
+      check(Math.min(Math.abs(h1 - h0), 360 - Math.abs(h1 - h0)) < 10 && Math.abs(s1 - (s0 - 5)) <= 2, `wheel: ⌥-drag fine-adjusts from the puck (H ${h0}→${h1}, S ${s0}→${s1})`);
+      await page.click('#undoBtn');
+      await idle(page);
+      // Shift keeps the hue: the saturation is the pointer along that hue's spoke
+      await page.keyboard.down('Shift');
+      await drag(page, { x: c.x + rad * 0.9, y: c.y }, { x: c.x + rad * 0.3, y: c.y - rad * 0.6 });
+      await page.keyboard.up('Shift');
+      await idle(page);
+      const [h2, s2] = await hs();
+      check(h2 === h0 && Math.abs(s2 - 30) <= 3, `wheel: Shift keeps the hue (H ${h0}→${h2}, S ${s2})`);
+      await page.click('#undoBtn');
+      await idle(page);
+    }
     await flyout(page, 'grading');
 
     // targeted adjustment: drag up on the red square
@@ -413,6 +515,76 @@ try {
     await idle(page);
     check(await page.evaluate(() => !document.body.classList.contains('fullview') && document.getElementById('panel').offsetParent !== null), 'Esc leaves full screen');
 
+    // the panel shuts as LightCraft's does (`toggle_panel`): the active panel's button (or key)
+    // again, F8, Shift+Tab; only the tool strip stays and the photo takes the room
+    {
+      const shown = () => page.evaluate(() => document.getElementById('panel').offsetParent !== null);
+      const stageW = () => page.evaluate(() => document.getElementById('stage').getBoundingClientRect().width);
+      const pressed = () => page.evaluate(() => [...document.querySelectorAll('.strip-btn[aria-pressed=true]')].map((b) => b.dataset.panel).join());
+      const strip = async (id) => {
+        await page.click(`.strip-btn[data-panel=${id}]`);
+        await idle(page);
+      };
+      const w0 = await stageW();
+      await page.evaluate(() => document.activeElement?.blur());
+      await page.keyboard.press('F8');
+      await idle(page);
+      check(!(await shown()) && (await stageW()) > w0 + 200 && (await pressed()) === '' && (await page.locator('#strip').isVisible()), 'F8 shuts the panel: the tool strip stays, the photo takes the room');
+      await page.screenshot({ path: `${OUT}/panel-shut.png` });
+      await strip('edit');
+      check((await shown()) && (await pressed()) === 'edit', 'the Edit button opens it again');
+      await strip('edit');
+      check(!(await shown()), 'the Edit button again shuts it');
+      await strip('crop');
+      check((await shown()) && (await pressed()) === 'crop', 'a tool opens on the shut panel');
+      await strip('crop');
+      check(!(await shown()), 'the tool’s button again shuts the panel');
+      // after switching around, the active button shuts the panel in one press (not one per panel)
+      for (const id of ['edit', 'crop', 'masking', 'remove', 'versions', 'history', 'edit', 'redeye']) await strip(id);
+      check((await pressed()) === 'redeye', 'each button opens its panel');
+      await strip('redeye');
+      check(!(await shown()), 'after switching between panels, one press of the active button shuts the panel');
+      await strip('edit');
+      await strip('crop');
+      await strip('masking');
+      await page.keyboard.press('m');
+      await idle(page);
+      check(!(await shown()), 'M on Masking shuts it in one press too');
+      await page.keyboard.press('e');
+      await idle(page);
+      check((await shown()) && (await pressed()) === 'edit', 'E opens Edit');
+      await page.keyboard.press('e');
+      await idle(page);
+      check(!(await shown()), 'E on Edit shuts the panel');
+      await page.keyboard.press('e');
+      await idle(page);
+      // Esc (or Done) closes a tool back to the panel it was opened from, even after a switch of tools
+      await strip('crop');
+      await strip('masking');
+      await page.keyboard.press('Escape');
+      await idle(page);
+      check((await shown()) && (await pressed()) === 'edit', 'Esc closes the tool, back to the panel it was opened from');
+      await page.keyboard.press('m');
+      await page.keyboard.press('F8');
+      await idle(page);
+      check(!(await shown()), 'F8 shuts a tool panel too');
+      await page.keyboard.press('F8');
+      await idle(page);
+      check((await shown()) && (await pressed()) === 'masking', 'F8 brings the same panel back');
+      await page.keyboard.press('Escape');
+      await idle(page);
+      const film = () => page.evaluate(() => window.photoGrading.ui.filmstrip);
+      await page.evaluate(() => document.activeElement?.blur());
+      await page.keyboard.press('Shift+Tab');
+      await idle(page);
+      check(!(await shown()) && !(await film()), 'Shift+Tab hides the panel and the filmstrip');
+      await page.keyboard.press('Shift+Tab');
+      await idle(page);
+      check((await shown()) && (await film()) && (await pressed()) === 'edit', 'Shift+Tab again brings back exactly those');
+      const tip = await page.getAttribute('.strip-btn[data-panel=edit]', 'title');
+      check(/Edit \((E|E)\)/.test(tip ?? '') || tip === null, 'the Edit button still names its key');
+    }
+
     // export: the options, then the file downloads
     await page.click('#exportBtn');
     await page.selectOption('#exSize', '1080');
@@ -557,6 +729,40 @@ try {
     await idle(page);
     check(await page.evaluate(() => !window.photoGrading.ui.showOriginal && document.querySelector('.pane-before').hidden), 'phone: an edit while the original shows brings the edit back');
     check(!(await page.getAttribute('#undoBtn', 'title')).includes('Z'), 'phone: no key hints in the tooltips');
+
+    // the panel shuts on a phone too, as LightCraft's: a tap on the active tool's button, or on the
+    // panel's grab handle, or a swipe down on it; the photo then takes the room
+    {
+      const stageH = () => page.evaluate(() => document.getElementById('stage').getBoundingClientRect().height);
+      const shown = () => page.evaluate(() => document.getElementById('panel').offsetParent !== null);
+      const h0 = await stageH();
+      await page.tap('#panelGrip');
+      await idle(page);
+      const h1 = await stageH();
+      check(!(await shown()) && h1 > h0 * 1.6, `phone: a tap on the panel's grab handle shuts it, the photo grows (${Math.round(h0)} → ${Math.round(h1)} px)`);
+      await page.screenshot({ path: `${OUT}/phone-shut.png` });
+      await page.tap('.strip-btn[data-panel=edit]');
+      await idle(page);
+      check((await shown()) && Math.abs((await stageH()) - h0) < 2, 'phone: tapping Edit brings the panel back');
+      await page.tap('.strip-btn[data-panel=edit]');
+      await idle(page);
+      check(!(await shown()), 'phone: tapping Edit again shuts it');
+      for (const id of ['crop', 'masking', 'edit', 'remove']) {
+        await page.tap(`.strip-btn[data-panel=${id}]`);
+        await idle(page);
+      }
+      await page.tap('.strip-btn[data-panel=remove]');
+      await idle(page);
+      check(!(await shown()), 'phone: after switching tools, one tap on the active one shuts the panel');
+      await page.tap('.strip-btn[data-panel=edit]');
+      await idle(page);
+      const grip = await page.locator('#panelGrip').boundingBox();
+      await drag(page, { x: grip.x + grip.width / 2, y: grip.y + grip.height / 2 }, { x: grip.x + grip.width / 2, y: grip.y + 80 }, 8);
+      await idle(page);
+      check(!(await shown()), 'phone: a swipe down on the grab handle shuts it');
+      await page.tap('.strip-btn[data-panel=edit]');
+      await idle(page);
+    }
 
     // export on a phone: one tap, the default options, no dialog
     const [file] = await Promise.all([page.waitForEvent('download', { timeout: 90_000 }), page.tap('#exportBtn')]);

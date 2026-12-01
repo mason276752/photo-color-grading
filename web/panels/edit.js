@@ -5,6 +5,7 @@
 // Defringe, Lens Blur and HDR editing are left out (AI models, or an HDR display).
 
 import { svg } from '../icons.js';
+import { MAC } from '../keys.js';
 import {
   bandColor, checkbox, divider, dropdown, el, flyout, groupTabs, iconButton, padded, row, section, segmented, subTitle, textButton,
 } from '../widgets.js';
@@ -290,7 +291,7 @@ function curveEditor(app, root) {
       const cv = app.state.settings.curve || {};
       const x = p.x * 100;
       const region = x < (cv.split_shadows ?? 25) ? 'shadows' : x < (cv.split_mid ?? 50) ? 'darks' : x < (cv.split_highlights ?? 75) ? 'lights' : 'highlights';
-      drag = { region, y: e.clientY, v: app.state.values[`curve.${region}`] || 0 };
+      drag = { region, v: app.state.values[`curve.${region}`] || 0, travel: 0, lx: e.clientX, ly: e.clientY };
       app.begin('Tone Curve');
       return;
     }
@@ -303,22 +304,33 @@ function curveEditor(app, root) {
       i = at < 0 ? points.length : at;
       points.splice(i, 0, { x, y: Math.min(1, Math.max(0, monotone(points, x))) });
     }
-    drag = { i };
+    drag = { i, lx: e.clientX, ly: e.clientY };
     app.begin('Point Curve');
     send();
     draw();
   });
   c.addEventListener('pointermove', (e) => {
     if (!drag) return;
+    // ⌥-drag = fine adjustment, as in LightCraft (and Lightroom): a tenth of the pointer's motion,
+    // from where the curve is, so pressing ⌥ mid-drag makes nothing jump
+    const fine = e.altKey ? 0.1 : 1;
+    const dx = e.clientX - drag.lx, dy = e.clientY - drag.ly;
+    drag.lx = e.clientX;
+    drag.ly = e.clientY;
     if (drag.region) {
-      const v = Math.max(-100, Math.min(100, Math.round(drag.v - (e.clientY - drag.y) * 0.5)));
+      drag.travel += dy * fine;
+      const v = Math.max(-100, Math.min(100, Math.round(drag.v - drag.travel * 0.5)));
       app.run('develop.set', { control: `curve.${drag.region}`, value: v }, { slot: `set:curve.${drag.region}` });
       return;
     }
-    const p = pos(e);
+    let p = pos(e);
     const i = drag.i;
     const end = i === 0 || i === points.length - 1;
-    drag.removing = !end && (p.y < -0.12 || p.y > 1.12 || p.x < -0.12 || p.x > 1.12);
+    if (e.altKey) {
+      const r = c.getBoundingClientRect();
+      p = { x: points[i].x + (dx / r.width) * fine, y: points[i].y - (dy / r.height) * fine };
+    }
+    drag.removing = !end && !e.altKey && (p.y < -0.12 || p.y > 1.12 || p.x < -0.12 || p.x > 1.12);
     const lo = i === 0 ? 0 : points[i - 1].x + 0.01;
     const hi = i === points.length - 1 ? 1 : points[i + 1].x - 0.01;
     points[i] = { x: end ? points[i].x : Math.min(hi, Math.max(lo, p.x)), y: Math.min(1, Math.max(0, p.y)) };
@@ -543,38 +555,60 @@ function wheel(app, range, label, size) {
   app.bind(() => {
     if (!cur) draw();
   });
-  const pick = (e, grab) => {
+  // Modifiers, as LightCraft's wheels (`WheelGrab` / `wheel_pick` in edit/grading.rs): Shift keeps
+  // the hue (the saturation is the pointer along that hue's spoke), Cmd/Ctrl keeps the saturation
+  // (Shift wins when both are down), Alt moves the puck a tenth as far as the pointer. Pressing or
+  // releasing one mid-drag grabs the puck again as it is at that moment, so nothing jumps.
+  const at = (e) => {
     const r = c.getBoundingClientRect();
-    let dx = e.clientX - r.left - r.width / 2, dy = r.height / 2 - (e.clientY - r.top);
-    if (e.altKey && grab) {
-      // fine: a tenth of the travel since the grab
-      dx = grab.dx + (dx - grab.ox) * 0.1;
-      dy = grab.dy + (dy - grab.oy) * 0.1;
+    return { x: e.clientX - r.left - r.width / 2, y: r.height / 2 - (e.clientY - r.top), rad: Math.max(1, r.width / 2) };
+  };
+  const angle = (x, y) => ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+  // (Cmd on a Mac, where Ctrl-click is the context menu; Ctrl elsewhere)
+  const modsOf = (e) => `${e.shiftKey ? 'h' : ''}${(MAC ? e.metaKey : e.ctrlKey) && !e.shiftKey ? 's' : ''}${e.altKey ? 'f' : ''}`;
+  const grabAt = (e, hue, sat) => {
+    const p = at(e);
+    sat = Number.isFinite(sat) ? Math.min(100, Math.max(0, sat)) : 0;
+    // a puck at the centre has no hue yet: the pointer's angle is it
+    hue = Number.isFinite(hue) && sat >= 1 ? ((hue % 360) + 360) % 360 : angle(p.x, p.y);
+    return { mods: modsOf(e), hue, sat, ox: p.x, oy: p.y };
+  };
+  const pick = (e, g) => {
+    let { x, y, rad } = at(e);
+    if (g.mods.includes('f')) {
+      // the puck where it was, moved a tenth of the pointer's travel since the grab
+      const a = (g.hue * Math.PI) / 180;
+      x = Math.cos(a) * rad * (g.sat / 100) + (x - g.ox) * 0.1;
+      y = Math.sin(a) * rad * (g.sat / 100) + (y - g.oy) * 0.1;
     }
-    let hue = (Math.atan2(dy, dx) * 180) / Math.PI;
-    if (hue < 0) hue += 360;
-    let sat = Math.min(100, (Math.hypot(dx, dy) / (r.width / 2)) * 100);
-    if (e.shiftKey && grab) hue = grab.hue;
-    if ((e.metaKey || e.ctrlKey) && grab) sat = grab.sat;
+    let hue, sat;
+    if (g.mods.includes('h')) {
+      const a = (g.hue * Math.PI) / 180;
+      hue = g.hue;
+      sat = Math.min(100, Math.max(0, ((x * Math.cos(a) + y * Math.sin(a)) / rad) * 100));
+    } else {
+      hue = angle(x, y);
+      sat = g.mods.includes('s') ? g.sat : Math.min(100, (Math.hypot(x, y) / rad) * 100);
+    }
     return { hue: Math.round(hue), sat: Math.round(sat) };
   };
   let grab = null;
-  c.addEventListener('pointerdown', (e) => {
-    c.setPointerCapture(e.pointerId);
-    const r = c.getBoundingClientRect();
-    const v = app.state.values;
-    const hue = v[hueId] ?? 0, sat = v[satId] ?? 0, a = (hue * Math.PI) / 180, R = r.width / 2;
-    grab = { hue, sat, ox: e.clientX - r.left - R, oy: R - (e.clientY - r.top), dx: Math.cos(a) * R * (sat / 100), dy: Math.sin(a) * R * (sat / 100) };
-    app.begin(`${label}`);
-    cur = pick(e, null);
-    app.run('develop.set', { values: { [hueId]: cur.hue, [satId]: cur.sat } }, { slot: `wheel:${range}` });
-    draw();
-  });
-  c.addEventListener('pointermove', (e) => {
-    if (!grab) return;
+  const apply = (e) => {
     cur = pick(e, grab);
     app.run('develop.set', { values: { [hueId]: cur.hue, [satId]: cur.sat } }, { slot: `wheel:${range}` });
     draw();
+  };
+  c.addEventListener('pointerdown', (e) => {
+    c.setPointerCapture(e.pointerId);
+    const v = app.state.values;
+    grab = grabAt(e, v[hueId] ?? 0, v[satId] ?? 0);
+    app.begin(`${label}`);
+    apply(e);
+  });
+  c.addEventListener('pointermove', (e) => {
+    if (!grab) return;
+    if (modsOf(e) !== grab.mods) grab = grabAt(e, cur?.hue, cur?.sat);
+    apply(e);
   });
   const up = () => {
     if (!grab) return;

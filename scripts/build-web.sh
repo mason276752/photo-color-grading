@@ -15,11 +15,6 @@ cd "$root"
 profile=web
 if [[ "${1:-}" == "--dev" ]]; then profile=dev; fi
 
-if [[ ! -f lightcraft/Cargo.toml ]]; then
-  echo "lightcraft/ is empty: run 'git submodule update --init --depth 1'" >&2
-  exit 1
-fi
-
 # wasm-bindgen-cli must match the crate exactly.
 want="$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/version = |"/, ""); print; exit}' Cargo.lock)"
 have="$(wasm-bindgen --version 2>/dev/null | awk '{print $2}' || true)"
@@ -47,10 +42,17 @@ fi
 
 cp -R web/. dist/
 
-# LightCraft's own interface translations (English is the key), and the list of them
+# LightCraft's own interface translations (English is the key), and the list of them, from cargo's
+# checkout of the LightCraft commit in Cargo.lock
+source scripts/lightcraft.sh
+locales="$(lightcraft_dir)/crates/ui-egui/locales"
+if ! compgen -G "$locales/*.json" >/dev/null; then
+  echo "LightCraft's translations are not at $locales" >&2
+  exit 1
+fi
 mkdir -p dist/locales
 codes=()
-for f in lightcraft/crates/ui-egui/locales/*.json; do
+for f in "$locales"/*.json; do
   name="$(basename "$f" .json)"
   [[ "$name" == *-formats ]] && continue
   cp "$f" "dist/locales/$name.json"
@@ -59,8 +61,10 @@ done
 (IFS=,; echo "[${codes[*]}]") > dist/locales/index.json
 
 # Stamp the versions into the page (shown in its footer) and bust caches of the module and scripts.
-lightcraft_rev="$(git -C lightcraft rev-parse --short HEAD 2>/dev/null || echo unknown)"
-lightcraft_ver="$(awk -F'"' '/^version = /{print $2; exit}' lightcraft/Cargo.toml)"
+lightcraft_rev="$(lightcraft_rev)"
+lightcraft_rev="${lightcraft_rev:0:9}"
+lightcraft_rev="${lightcraft_rev:-unknown}"
+lightcraft_ver="$(lightcraft_version)"
 stamp="$(date -u +%Y%m%d%H%M%S)"
 cat > dist/build.json <<EOF
 {"lightcraftVersion": "$lightcraft_ver", "lightcraftRev": "$lightcraft_rev", "built": "$stamp"}

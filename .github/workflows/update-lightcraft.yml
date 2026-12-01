@@ -1,5 +1,6 @@
-# Follow LightCraft: once a day, move the lightcraft/ submodule to the newest upstream revision,
-# rebuild and test the site, and when everything passes commit the update and publish it.
+# Follow LightCraft: once a day, move LightCraft (a git dependency; Cargo.lock records the commit)
+# to the newest upstream revision, rebuild and test the site, and when everything passes commit
+# the update and publish it.
 # When something fails, nothing is committed or published (the site stays on the previous
 # LightCraft) and an issue labelled `lightcraft-update` says what broke.
 #
@@ -34,10 +35,8 @@ jobs:
       changed: ${{ steps.bump.outputs.changed }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: true
 
-      - name: Move lightcraft/ to the newest upstream revision
+      - name: Move LightCraft to the newest upstream revision
         id: bump
         env:
           TRACK: ${{ inputs.track || vars.LIGHTCRAFT_TRACK || 'main' }}
@@ -53,7 +52,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add lightcraft Cargo.lock
+          git add Cargo.lock
           git commit -m "Update $LABEL" -m "$(cat target/lightcraft-update.md)"
           git pull --rebase --quiet
           git push

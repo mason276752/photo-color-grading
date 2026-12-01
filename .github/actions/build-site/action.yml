@@ -1,6 +1,6 @@
 name: Build and test the site
 description: >-
-  Native tests of the editor against the checked-out LightCraft, the WebAssembly build into dist/,
+  Native tests of the editor against the LightCraft revision in Cargo.lock, the WebAssembly build into dist/,
   and the browser test of the built site.
 
 runs:
