@@ -2,7 +2,7 @@
 // the page's worker does, render a preview and report what LightCraft made of each: size, time,
 // or why it couldn't open. Without arguments it runs over the sample formats in
 // crates/grade-core/tests/fixtures. Point it at your own photos, or at LightCraft's raw corpus
-// (`cargo xtask corpus --download` in lightcraft/), to check those in the browser build.
+// (`cargo xtask corpus --download` in a LightCraft checkout), to check those in the browser build.
 //
 //   npm run test:formats -- ~/Pictures/raws
 //

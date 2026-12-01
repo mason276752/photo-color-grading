@@ -1,9 +1,6 @@
 [workspace]
 resolver = "3"
 members = ["crates/grade-core", "crates/grade-wasm"]
-# `lightcraft/` is the upstream repository (a git submodule) and has its own workspace. We use its
-# crates as path dependencies; they are never members of ours.
-exclude = ["lightcraft"]
 
 [workspace.package]
 version = "0.1.0"
@@ -12,15 +9,22 @@ license = "MIT OR Apache-2.0"
 rust-version = "1.95"
 
 [workspace.dependencies]
-# Upstream LightCraft crates, used as libraries. Every call into them goes through
-# `crates/grade-core/src/upstream.rs`, so an upstream API change touches that one file.
-lightcraft-engine = { path = "lightcraft/crates/engine" }
-lightcraft-pipeline = { path = "lightcraft/crates/pipeline" }
-lightcraft-develop = { path = "lightcraft/crates/develop" }
-lightcraft-raster = { path = "lightcraft/crates/raster" }
-lightcraft-codecs = { path = "lightcraft/crates/codecs" }
-lightcraft-preview = { path = "lightcraft/crates/preview" }
-lightcraft-geom = { path = "lightcraft/crates/geom" }
+# Upstream LightCraft crates, used as libraries straight from its repository: the newest `main`,
+# at the exact commit Cargo.lock records (scripts/update-lightcraft.sh moves it; CI does daily).
+# The craft-libs crates come in through LightCraft, at the revision LightCraft pins: that is the
+# newest one its code builds with (craft-libs main moves ahead with API changes LightCraft adopts
+# when it bumps the pin, and the daily update follows).
+# Every call into them goes through `crates/grade-core/src/upstream.rs`, so an upstream API change
+# touches that one file. To build against a local LightCraft checkout instead, add to this file:
+#   [patch."https://github.com/storytold/lightcraft"]
+#   lightcraft-engine = { path = "../lightcraft/crates/engine" }   (and likewise the others)
+lightcraft-engine = { git = "https://github.com/storytold/lightcraft", branch = "main" }
+lightcraft-pipeline = { git = "https://github.com/storytold/lightcraft", branch = "main" }
+lightcraft-develop = { git = "https://github.com/storytold/lightcraft", branch = "main" }
+lightcraft-raster = { git = "https://github.com/storytold/lightcraft", branch = "main" }
+lightcraft-codecs = { git = "https://github.com/storytold/lightcraft", branch = "main" }
+lightcraft-preview = { git = "https://github.com/storytold/lightcraft", branch = "main" }
+lightcraft-geom = { git = "https://github.com/storytold/lightcraft", branch = "main" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

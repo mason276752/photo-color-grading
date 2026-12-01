@@ -1,4 +1,4 @@
-//! The editor against the LightCraft revision in `lightcraft/`: run on every upstream update, so
+//! The editor against the LightCraft revision in Cargo.lock: run on every upstream update, so
 //! an API or behaviour change upstream shows up here before the site is rebuilt.
 
 use grade_core::{Host, catalog};

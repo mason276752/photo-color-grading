@@ -89,7 +89,7 @@ crates/grade-wasm     wasm-bindgen 包裝
 crates/grade-core     一個 LightCraft Session（這次開啟的照片＋儲存的資料庫），純 Rust，可在本機測試
  ├─ src/storage.rs    資料庫檔案的無損壓縮容器（自己的程式碼，不依賴 LightCraft）
  └─ src/upstream.rs   ★ 唯一呼叫 LightCraft 的檔案
-lightcraft/           上游 repo（git submodule，不修改）
+（LightCraft 本身不在 repo 裡：Cargo.toml 直接依賴上游 git repo 的 main，Cargo.lock 記錄確切的 commit）
 ```
 
 網頁裡的每個編輯動作，都是 LightCraft 引擎自己的**指令**：`develop.set`、`develop.targeted`、`develop.wbPick`、`curve.reset`、
@@ -105,10 +105,11 @@ lightcraft/           上游 repo（git submodule，不修改）
 2. **主要依賴上游最穩定的介面：指令。** LightCraft 規定「每個功能都要能透過自動化介面使用」，指令 id 與 JSON 參數是它給 AI 代理與控制通道用的公開介面。
    本專案把指令原封不動送進引擎（只開放編輯類的命名空間），上游新增參數或修正行為，網頁直接受益。
 3. **滑桿來自上游的控制項清單**（id、範圍、預設值、軌道顏色），**文字來自上游的翻譯檔**；上游新增的滑桿會出現在該區塊的「更多」裡。
-4. **相依版本跟上游一致。** `scripts/sync-lock.sh` 以上游的 `Cargo.lock` 為起點。
+4. **相依版本跟上游一致。** `scripts/sync-lock.sh` 以上游的 `Cargo.lock` 為起點；craft-libs 等上游再依賴的函式庫，
+   用的就是 LightCraft 自己鎖定的版本（上游測過的組合）。
 5. **照抄的部分會被追蹤。** 介面版面、手勢、少數 egui 介面才有的規則（JPEG 的相對白平衡刻度、遮色片控制點的幾何）是照 LightCraft 的
    `ui-egui` 實作的，註解都寫明出處；這些上游檔案列在 `scripts/upstream-watch.txt`，有變動時自動更新的報告會列出來。
-6. **自動更新與把關。** `.github/workflows/update-lightcraft.yml` 每天把 submodule 移到上游最新版 → 同步 `Cargo.lock` →
+6. **自動更新與把關。** `.github/workflows/update-lightcraft.yml` 每天把 `Cargo.lock` 裡的 LightCraft 移到上游最新的 commit → 同步上游的 `Cargo.lock` →
    本機測試（真的跑 LightCraft 指令：滑桿、遮色片、斑點、紅眼、裁切、目標調整、滴管、匯出、DNG RAW）→ 建置 wasm →
    用 Chrome 以滑鼠操作整個網頁（拖滑桿、拖曲線、拖色輪、在照片上裁切／塗抹／畫遮色片／框紅眼、歷史紀錄、版本、編輯前／後、匯出、RAW、手機版面）。
    全部通過才 commit 並發佈到 GitHub Pages；任何一步失敗就**不發佈**（網站維持在前一版），並開一個 `lightcraft-update` issue。
@@ -130,23 +131,24 @@ LightCraft 的 RAW 載入在「移除熱像素」開啟時（RAW 預設開啟）
 需要：Rust stable（≥ 1.95）、`wasm32-unknown-unknown` target、與 `Cargo.lock` 中 `wasm-bindgen` 版本相同的 wasm-bindgen-cli、Node 20 以上（只有測試需要）。
 
 ```sh
-git submodule update --init --depth 1
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.129 --locked   # 版本以 Cargo.lock 為準，build 腳本會提示
 
-cargo test -p grade-core          # 用 LightCraft 引擎跑的本機測試
+cargo test -p grade-core          # 用 LightCraft 引擎跑的本機測試（第一次會從 GitHub 抓 LightCraft）
 scripts/build-web.sh              # 輸出到 dist/（--dev：較快的除錯版）
 npm install && npm run serve      # http://127.0.0.1:8080/
 npm run test:e2e                  # 用本機 Chrome 操作整個網頁，截圖在 tests/e2e/out/
 npm run test:formats -- <資料夾>   # 用瀏覽器版 wasm 開啟資料夾裡每個檔案，列出開不了的（預設：範例格式）
 ```
 
-手動更新上游：`scripts/update-lightcraft.sh`（或 `release`、任一 ref），然後重跑上面的測試。
+手動更新上游：`scripts/update-lightcraft.sh`（或 `release`、任一 branch／tag／完整 commit），然後重跑上面的測試。
+想用本機改過的 LightCraft 開發：在 `Cargo.toml` 加上 `[patch."https://github.com/storytold/lightcraft"]`，把各個
+`lightcraft-*` 指到本機路徑（Cargo.toml 的註解有範例），不要提交這段。
 網址參數：`?lang=en`、`?lang=zh-Hant`、`?lang=ja`… 指定介面語言。
 
 ## 部署到 GitHub Pages
 
-1. 把這個 repo 推上 GitHub（`lightcraft/` 是 submodule，指向 `https://github.com/storytold/lightcraft`）。
+1. 把這個 repo 推上 GitHub（LightCraft 由 cargo 從 `https://github.com/storytold/lightcraft` 抓取，不需要 submodule）。
 2. Settings → Pages → Build and deployment → Source 選 **GitHub Actions**。
 3. 推到 `main` 會自動執行 `.github/workflows/site.yml`：建置、測試、發佈。
 4. 自動更新 workflow 會直接 push 到 `main`。如果 `main` 有分支保護，需要允許 `github-actions[bot]` 推送。
