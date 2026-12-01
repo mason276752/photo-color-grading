@@ -6,6 +6,9 @@
 const EXTRA = {
   'zh-hant': {
     'Exit Full Screen': '結束全螢幕',
+    'Ratios': '比例',
+    'Story': '限時動態',
+    'Profile Photo': '個人資料相片',
     'Export ready': '匯出完成',
     'Save to Photos…': '儲存到照片…',
     'Share…': '分享…',
@@ -79,6 +82,9 @@ const EXTRA = {
   },
   'zh-hans': {
     'Exit Full Screen': '退出全屏',
+    'Ratios': '比例',
+    'Story': '快拍',
+    'Profile Photo': '头像',
     'Export ready': '导出完成',
     'Save to Photos…': '存储到照片…',
     'Share…': '分享…',

@@ -8,7 +8,7 @@ import { Engine } from './engine.js';
 import { Stage } from './view.js';
 import { Tools } from './tools.js';
 import { Film, renderCopyPaste, wireCopyPaste } from './film.js';
-import { dropdown, el } from './widgets.js';
+import { dropdown, el, openMenu } from './widgets.js';
 import { MAC, keyText, matches, setTip, touchOnly, wireTooltips, withKeys } from './keys.js';
 import * as Edit from './panels/edit.js';
 import * as Crop from './panels/crop.js';
@@ -35,6 +35,8 @@ const PANELS = {
 const STRIP = [['edit'], ['crop', 'remove', 'masking', 'redeye'], ['versions', 'history']];
 // The panels that are tools, taking the panel's place while in use (`RightPanel::is_tool`).
 const TOOLS = ['crop', 'remove', 'masking', 'redeye'];
+// Expand's Transform Scale: the photo at half its frame, so the crop can take in as much again.
+const EXPAND_SCALE = 50;
 
 const UI_DEFAULTS = {
   panel: 'edit',
@@ -62,6 +64,7 @@ const UI_DEFAULTS = {
   maskOverlayOn: false,
   maskView: 'color',
   cropOverlay: 'thirds',
+  cropTab: 'aspect',
   beforeAfter: 'single',
   showOriginal: false,
   fullscreen: false,
@@ -69,6 +72,12 @@ const UI_DEFAULTS = {
   // phones: the Edit category on show, and the panel's height (0: the default) as its grab handle left it
   editTab: 'light',
   sheetH: 0,
+  // phones: the Edit panel folded away (its category again), the tool view open in it (Curve…),
+  // each category's tab (Effects | Vignette | Grain…), and the profile group on show
+  editFolded: false,
+  editView: '',
+  editSub: {},
+  profileGroup: '',
   // the profile browser in the Edit panel's place (desktops), and its groups folded shut
   profileBrowser: false,
   profileGroupsClosed: [],
@@ -138,6 +147,11 @@ const app = {
   // again (the overlay drawn into it, the crop view).
   setUi(patch, { render = false } = {}) {
     const before = this.ui;
+    // (where the history stood when the crop opened: Cancel goes back there)
+    if (patch.panel === 'crop' && before.panel !== 'crop') {
+      const h = this.state?.history;
+      this.cropEntry = h?.cursor ?? (h?.history?.length ?? 0) - 1;
+    }
     this.ui = { ...this.ui, ...patch };
     saveUi();
     const relayout = ['panel', 'beforeAfter', 'showOriginal', 'filmstrip', 'fullscreen'].some((k) => k in patch && patch[k] !== before[k]);
@@ -249,6 +263,34 @@ const app = {
     badge.hidden = !id;
     this.engine.invalidate();
   },
+  // Expand (the crop tool's): the photo shown smaller in its frame, with LightCraft's Transform
+  // Scale, so the crop can reach past it; the room around it is transparent (upstream.rs
+  // `clear_outside`). Switched on, the crop keeps the same part of the photo; off, it comes back
+  // inside the photo. One undo step.
+  expanded() {
+    return (this.state?.settings?.geometry?.scale ?? 100) < 100 - 1e-6;
+  },
+  setExpand(on) {
+    const d = this.state?.settings;
+    if (!d || on === this.expanded()) return;
+    const from = d.geometry?.scale ?? 100;
+    const k = (on ? EXPAND_SCALE : 100) / from;
+    const r = d.crop?.geometry?.rect || { x0: 0, y0: 0, x1: 1, y1: 1 };
+    const map = (v) => {
+      const m = 0.5 + (v - 0.5) * k;
+      return on ? m : Math.min(1, Math.max(0, m));
+    };
+    this.begin('Expand');
+    this.run('develop.set', { control: 'geometry.scale', value: on ? EXPAND_SCALE : 100 });
+    this.run('crop.set', { rect: [r.x0, r.y0, r.x1, r.y1].map(map) });
+    this.end();
+  },
+  // Cancel (phones' crop): the steps made since the crop opened are undone, and it closes.
+  cancelCrop() {
+    const cursor = this.state?.history?.cursor ?? (this.state?.history?.history?.length ?? 0) - 1;
+    for (let i = cursor; i > (this.cropEntry ?? cursor); i--) this.run('edit.undo');
+    this.leaveTool();
+  },
   // Shut the panel, remembering it for F8. A tool in use ends, as closing its panel does.
   shutPanel() {
     if (this.ui.panel === 'none') return;
@@ -345,6 +387,13 @@ function renderPanel(force = false) {
   const shut = app.ui.panel === 'none';
   document.body.classList.toggle('panel-shut', shut);
   document.body.classList.toggle('compact', app.compact);
+  document.body.classList.toggle('sheet-folded', !!(app.compact && app.ui.panel === 'edit' && app.ui.editFolded && s?.photo));
+  // (phones) the crop takes the tools' place until Cancel or Done
+  document.body.classList.toggle('crop-mode', !!(app.compact && app.ui.panel === 'crop' && s?.photo));
+  // the ratio the crop holds, over the photo while cropping
+  const badge = $('cropBadge');
+  badge.hidden = !(s?.photo && app.ui.panel === 'crop' && !app.ui.fullscreen);
+  if (!badge.hidden) badge.textContent = Crop.aspectLabel(app);
   applySheet();
   if (shut && s?.photo) {
     body.replaceChildren();
@@ -428,6 +477,9 @@ function renderBars() {
   $('exportBtn').disabled = !has;
   $('originalBtn').disabled = !has;
   $('originalBtn').setAttribute('aria-pressed', String(app.ui.showOriginal));
+  $('topOriginalBtn').disabled = !has;
+  $('topOriginalBtn').setAttribute('aria-pressed', String(app.ui.showOriginal));
+  $('moreBtn').disabled = !has;
   for (const id of ['layoutDrop', 'fullLayoutDrop']) {
     const layout = $(id).querySelector('.lc-dropdown');
     layout.setValue(app.ui.beforeAfter);
@@ -490,6 +542,36 @@ function buildBars() {
   // (the keyboard's Enter or Space on it)
   grip.addEventListener('click', (e) => {
     if (e.detail === 0) app.shutPanel();
+  });
+  // (phones) Show Original in the top bar, and what the desktop's bar under the photo holds in the
+  // More menu: the photo keeps the room
+  $('topOriginalBtn').innerHTML = svg('original', 20);
+  setTip($('topOriginalBtn'), t('Show Original'), app.keysOf('showOriginal'), { name: true });
+  $('topOriginalBtn').addEventListener('click', () => app.toggleOriginal());
+  $('moreBtn').innerHTML = svg('more', 20);
+  setTip($('moreBtn'), t('More'), null, { name: true });
+  $('moreBtn').addEventListener('click', () => {
+    const s = app.state;
+    const many = (s?.film || []).length > 1;
+    const items = [
+      { group: t('Before/After'), items: LAYOUTS.map(([k, l]) => [`layout:${k}`, t(l)]) },
+      { divider: true },
+      ['copy', t('Copy Edit Settings')],
+      ['paste', t('Paste Edit Settings'), !s?.tools?.clipboard],
+      ['copyChoose', t('Copy Settings…')],
+      { divider: true },
+      ['filmstrip', t('Filmstrip'), !many],
+      ['fullscreen', t('Full Screen Preview')],
+    ];
+    const on = [`layout:${app.ui.beforeAfter}`, ...(app.ui.filmstrip && many ? ['filmstrip'] : [])];
+    openMenu($('moreBtn'), items, on, (v) => {
+      if (v.startsWith('layout:')) app.setUi({ beforeAfter: v.slice(7) });
+      else if (v === 'copy') app.copyAll();
+      else if (v === 'paste') app.pasteSettings();
+      else if (v === 'copyChoose') app.copySettings();
+      else if (v === 'filmstrip') app.setUi({ filmstrip: !app.ui.filmstrip });
+      else if (v === 'fullscreen') app.setFullscreen(true);
+    });
   });
   setTip($('openBtn'), t('Open'), app.keysOf('open'));
   setTip($('undoBtn'), t('Undo'), app.keysOf('undo'), { name: true });

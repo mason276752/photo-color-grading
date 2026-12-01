@@ -5,7 +5,7 @@
 // category, three to a row.
 
 import { svg } from '../icons.js';
-import { divider, el, iconButton } from '../widgets.js';
+import { divider, dropdown, el, iconButton } from '../widgets.js';
 import { controlSlider } from './common.js';
 
 // Long edge of a thumbnail, at most (`THUMB_EDGE`).
@@ -164,5 +164,59 @@ export function render(app, root, { columns = 2, back = null } = {}) {
     }
     now.lastChild.textContent = nameOf(id);
     app.profiles.refresh();
+  });
+}
+
+// Phones: the profiles of one group in a row that scrolls sideways, as the phone editors show
+// them, the group picked in the menu above it (each with how many profiles it has); a tap applies
+// one. The applied profile's amount above.
+export function strip(app, root) {
+  const { t, state, ui } = app;
+  const applied = state.settings.profile?.id || 'lc.color';
+  const groups = [];
+  for (const p of app.catalog.profiles) {
+    let g = groups.find((x) => x.key === p.group);
+    if (!g) groups.push((g = { key: p.group, items: [] }));
+    g.items.push(p);
+  }
+  const mine = app.catalog.profiles.find((p) => p.id === applied)?.group;
+  const group = groups.find((g) => g.key === ui.profileGroup) || groups.find((g) => g.key === mine) || groups[0];
+  root.classList.add('lc-profiles', 'lc-profiles-row');
+  const menu = dropdown(groups.map((g) => [g.key, t(g.key), false, String(g.items.length)]), group.key, (key) => app.setUi({ profileGroup: key }), { title: t('Profiles') });
+  menu.classList.add('lc-profiles-menu');
+  root.append(menu);
+  if (applied !== 'lc.color') root.append(controlSlider(app, 'profile.amount') || '');
+  const row = el('div', 'lc-profile-strip');
+  const size = 92;
+  const dpr = window.devicePixelRatio || 1;
+  const cells = [];
+  for (const p of group.items) {
+    const cell = el('button', `lc-profile tile${p.id === applied ? ' applied' : ''}`);
+    cell.type = 'button';
+    cell.dataset.profile = p.id;
+    cell.setAttribute('aria-pressed', String(p.id === applied));
+    const canvas = el('canvas', 'lc-profile-thumb');
+    canvas.width = canvas.height = Math.round(size * dpr);
+    cell.append(canvas, el('span', 'lc-profile-name', t(p.name)));
+    cell.addEventListener('click', () => {
+      if (p.id !== (app.state.settings.profile?.id || 'lc.color')) app.run('develop.profile', { id: p.id, amount: 100 });
+    });
+    row.append(cell);
+    cells.push([p.id, canvas]);
+  }
+  root.append(row);
+  app.profiles.show(cells, (size * dpr) / 0.75);
+  app.bind((s) => {
+    const id = s.settings.profile?.id || 'lc.color';
+    for (const c of row.querySelectorAll('.lc-profile')) {
+      c.classList.toggle('applied', c.dataset.profile === id);
+      c.setAttribute('aria-pressed', String(c.dataset.profile === id));
+    }
+    app.profiles.refresh();
+  });
+  // the applied profile in view
+  requestAnimationFrame(() => {
+    const sel = row.querySelector('.applied');
+    if (sel) row.scrollLeft = Math.max(0, sel.offsetLeft - (row.clientWidth - sel.offsetWidth) / 2);
   });
 }

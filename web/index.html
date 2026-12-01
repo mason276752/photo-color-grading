@@ -18,8 +18,10 @@
     <button id="openBtn" class="tb-btn" type="button" disabled>Open</button>
     <span class="file-name" id="fileName"></span>
     <span class="grow"></span>
+    <button id="topOriginalBtn" class="tb-btn icon phone-only" type="button" disabled></button>
     <button id="undoBtn" class="tb-btn icon" type="button" disabled></button>
     <button id="redoBtn" class="tb-btn icon" type="button" disabled></button>
+    <button id="moreBtn" class="tb-btn icon phone-only" type="button" disabled></button>
     <button id="exportBtn" class="tb-btn primary" type="button" disabled>Export</button>
   </header>
 
@@ -37,6 +39,7 @@
           <button id="fullExitBtn" class="tb-btn small icon" type="button"></button>
         </div>
         <div class="hover-badge" id="hoverBadge" hidden></div>
+        <div class="hover-badge" id="cropBadge" hidden></div>
         <div class="busy" id="busy" hidden><span class="spinner" aria-hidden="true"></span><span id="busyText"></span></div>
       </div>
       <div class="bottombar">

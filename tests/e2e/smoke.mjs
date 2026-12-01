@@ -763,17 +763,70 @@ try {
     await page.tap('.lc-cat[data-tab=color]');
     await idle(page);
     check((await page.locator('[data-control="wb.temp"]').isVisible()) && (await page.locator('[data-control="light.exposure"]').count()) === 0, 'phone: Color shows the white balance, and not Light’s controls');
+    // Color starts with the B&W switch and the buttons to Color Grading and the Color Mixer
+    await page.tap('.lc-compact .lc-switch');
+    await idle(page);
+    check(await state(page, '(s) => s.settings.treatment === "bw"'), 'phone: the B&W switch turns the photo black and white');
+    await page.tap('.lc-compact .lc-switch');
+    await idle(page);
     await page.screenshot({ path: `${OUT}/phone-color.png` });
+    await page.tap('.lc-open-btn[data-view=grading]');
+    await idle(page);
+    check((await page.locator('.lc-view-title').textContent()) === '色彩分級' && (await page.locator('.lc-wheel canvas').count()) > 0 && (await page.locator('[data-control="wb.temp"]').count()) === 0, 'phone: Color Grading opens in a view of its own');
+    await page.tap('.lc-view-head .lc-icon-btn');
+    await idle(page);
+    check(await page.locator('[data-control="wb.temp"]').isVisible(), 'phone: Back returns to Color');
+    // Light: its Curve in a view of its own
+    await page.tap('.lc-cat[data-tab=light]');
+    await idle(page);
+    await page.tap('.lc-open-btn[data-view=curve]');
+    await idle(page);
+    check((await page.locator('.lc-curve canvas').isVisible()) && (await page.locator('[data-control="light.exposure"]').count()) === 0, 'phone: Light’s Curve opens in a view of its own');
+    await page.tap('.lc-view-head .lc-icon-btn');
+    await idle(page);
+    // the chosen category again folds the panel away (the categories stay), and opens it again
+    const photoH = () => page.evaluate(() => document.getElementById('stage').getBoundingClientRect().height);
+    const open0 = await photoH();
+    await page.tap('.lc-cat[data-tab=light]');
+    await idle(page);
+    const folded = await photoH();
+    check((await page.locator('#panelBody').isHidden()) && (await page.locator('.lc-cats').isVisible()) && folded > open0 + 150, `phone: Light tapped again folds its controls away, the photo grows (${Math.round(open0)} → ${Math.round(folded)} px)`);
+    await page.screenshot({ path: `${OUT}/phone-folded.png` });
+    await page.tap('.lc-cat[data-tab=light]');
+    await idle(page);
+    check((await page.locator('[data-control="light.exposure"]').isVisible()) && Math.abs((await photoH()) - open0) < 2, 'phone: and again opens them');
     await page.tap('.lc-cat[data-tab=detail]');
     await idle(page);
     check(await page.locator('[data-control="detail.sharpenAmount"]').isVisible(), 'phone: Detail shows sharpening');
-    // the Profile category: the profiles as thumbnails, three to a row; a tap applies one
+    // Effects and Detail split into tabs, as the phone editors split them
+    await page.tap('.lc-cat[data-tab=effects]');
+    await idle(page);
+    const subs = await page.locator('.lc-subtab').evaluateAll((b) => b.map((x) => x.textContent));
+    check(subs.join() === '效果,暗角,顆粒' && (await page.locator('[data-control="effects.texture"]').isVisible()) && (await page.locator('[data-control="vignette.amount"]').count()) === 0, `phone: Effects has tabs (${subs.join(' | ')})`);
+    await page.tap('.lc-subtab[data-sub=vignette]');
+    await idle(page);
+    check((await page.locator('[data-control="vignette.amount"]').isVisible()) && (await page.locator('[data-control="effects.texture"]').count()) === 0, 'phone: the Vignette tab shows the vignette');
+    await page.screenshot({ path: `${OUT}/phone-effects.png` });
+    await page.tap('.lc-cat[data-tab=optics]');
+    await idle(page);
+    check((await page.locator('.lc-compact .lc-switch').count()) === 2, 'phone: Optics’ corrections are switches');
+    // the Profile category: the profiles of a group in a row that scrolls sideways; a tap applies one
     await page.tap('.lc-cat[data-tab=profile]');
     await idle(page);
-    const row3 = await page.locator('.lc-profile').evaluateAll((c) => c.slice(0, 3).map((x) => Math.round(x.getBoundingClientRect().top)));
-    check(row3.length === 3 && new Set(row3).size === 1, 'phone: Profile shows the profiles three to a row');
-    await page.waitForFunction(() => document.querySelectorAll('.lc-profile-thumb').length && [...document.querySelectorAll('.lc-profile-thumb')].slice(0, 6).every((c) => c.getContext('2d').getImageData(c.width >> 1, c.height >> 1, 1, 1).data[3] > 0), null, { timeout: 60_000 }).catch(() => {});
+    const tiles = await page.locator('.lc-profile-strip .lc-profile').evaluateAll((c) => c.map((x) => Math.round(x.getBoundingClientRect().top)));
+    const scrolls = await page.locator('.lc-profile-strip').evaluate((r) => r.scrollWidth > r.clientWidth);
+    check(tiles.length >= 4 && new Set(tiles).size === 1 && scrolls, `phone: Profile shows its group's profiles in one row that scrolls sideways (${tiles.length})`);
+    await page.waitForFunction(() => document.querySelectorAll('.lc-profile-thumb').length && [...document.querySelectorAll('.lc-profile-thumb')].slice(0, 4).every((c) => c.getContext('2d').getImageData(c.width >> 1, c.height >> 1, 1, 1).data[3] > 0), null, { timeout: 60_000 }).catch(() => {});
     await page.screenshot({ path: `${OUT}/phone-profiles.png` });
+    await page.tap('.lc-profiles-menu .lc-dropdown-btn');
+    const groupsMenu = await page.locator('.lc-menu-item').evaluateAll((b) => b.map((x) => x.textContent));
+    check(groupsMenu.length >= 4 && groupsMenu.every((x) => /\d$/.test(x)), `phone: the group menu lists the groups with their counts (${groupsMenu.join(', ')})`);
+    await page.tap('.lc-menu-item >> nth=1');
+    await idle(page);
+    check((await page.locator('.lc-profile-strip .lc-profile').count()) >= 1 && !(await page.locator('.lc-profile-strip .lc-profile[data-profile="lc.mono"]').count()), 'phone: another group shows its profiles');
+    await page.tap('.lc-profiles-menu .lc-dropdown-btn');
+    await page.tap('.lc-menu-item >> nth=0');
+    await idle(page);
     await page.tap('.lc-profile[data-profile="lc.mono"]');
     await idle(page);
     check(await state(page, '(s) => s.settings.profile?.id === "lc.mono"'), 'phone: a tap on a profile applies it');
@@ -791,18 +844,68 @@ try {
     await idle(page);
     check(await page.locator('.panel-crop').isVisible(), 'phone: the Crop tool opens');
     check(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), 'phone: no sideways scrolling');
+    // the crop as phone editors lay it out: Cancel and Done in the tools' place, the ratio over the photo
+    check((await page.locator('#strip').isHidden()) && (await page.locator('[data-crop=done]').isVisible()) && (await page.locator('[data-crop=cancel]').isVisible()), 'phone: the crop has Cancel and Done in the tools’ place');
+    check((await page.locator('#cropBadge').textContent()) === '自由', `phone: the badge says the crop is free (${await page.locator('#cropBadge').textContent()})`);
     await page.screenshot({ path: `${OUT}/phone-crop.png` });
-    // Show Original on a phone: a tap shows it, the next tap the edit again; an edit meanwhile too
-    await page.tap('.strip-btn[data-panel=edit]');
+    const crop = () => state(page, '(s) => ({ aspect: s.settings.crop?.aspect || null, angle: s.settings.crop?.geometry?.angle || 0, scale: s.settings.geometry?.scale ?? 100 })');
+    // Ratios: a menu of them; a ratio takes the crop's orientation (this photo stands up: 9 × 16)
+    await page.tap('[data-aspect=ratios]');
+    const ratios = await page.locator('.lc-menu-item').evaluateAll((b) => b.map((x) => x.dataset.value));
+    check(ratios.join() === '1x1,2x1,3x2,4x3,5x4,7x5,11x8.5,16x9,16x10', `phone: Ratios lists the ratios (${ratios.join(' ')})`);
+    await page.tap('.lc-menu-item[data-value="16x9"]');
     await idle(page);
-    await page.tap('#originalBtn');
+    let c = await crop();
+    check(c.aspect && Math.abs(c.aspect[0] / c.aspect[1] - 9 / 16) < 0.01 && (await page.locator('#cropBadge').textContent()) === '9 × 16', `phone: 16 × 9 crops the standing photo 9 × 16 (${c.aspect}, ${await page.locator('#cropBadge').textContent()})`);
+    // Instagram: its sizes as given (a Story stands)
+    await page.tap('[data-aspect=instagram]');
+    const insta = await page.locator('.lc-menu-item').evaluateAll((b) => b.map((x) => x.textContent));
+    check(insta.length === 5 && insta.some((x) => x.includes('限時動態')), `phone: Instagram lists its sizes (${insta.join(', ')})`);
+    await page.tap('.lc-menu-item[data-value="4,5"]');
+    await idle(page);
+    c = await crop();
+    check(c.aspect && Math.abs(c.aspect[0] / c.aspect[1] - 0.8) < 0.01, `phone: Instagram's Portrait is 4 × 5 (${c.aspect})`);
+    await page.tap('[data-aspect=free]');
+    await idle(page);
+    check(!(await crop()).aspect, 'phone: Free unlocks the ratio');
+    // Expand: the photo smaller in its frame, the room around it transparent
+    await page.tap('.lc-expand');
+    await idle(page);
+    const corner = () => page.evaluate(() => {
+      const cv = document.querySelector('.pane-after canvas');
+      return cv.getContext('2d').getImageData(2, 2, 1, 1).data[3];
+    });
+    c = await crop();
+    check(c.scale === 50 && (await corner()) === 0, `phone: Expand leaves room around the photo, transparent (scale ${c.scale})`);
+    await page.screenshot({ path: `${OUT}/phone-crop-expand.png` });
+    await page.tap('.lc-expand');
+    await idle(page);
+    check((await crop()).scale === 100 && (await corner()) === 255, 'phone: Expand off: the photo fills its frame again');
+    // the dial straightens: dragged left, the photo turns clockwise
+    const dialBox = await page.locator('.lc-dial').boundingBox();
+    await drag(page, { x: dialBox.x + dialBox.width / 2, y: dialBox.y + dialBox.height / 2 }, { x: dialBox.x + dialBox.width / 2 - 60, y: dialBox.y + dialBox.height / 2 }, 8);
+    await idle(page);
+    c = await crop();
+    check(Math.abs(c.angle - 10) < 0.6, `phone: the dial straightens (${c.angle}°)`);
+    // Cancel undoes what the crop did and closes it
+    await page.tap('[data-crop=cancel]');
+    await idle(page);
+    c = await crop();
+    check(Math.abs(c.angle) < 0.01 && !c.aspect && c.scale === 100 && (await page.locator('#strip').isVisible()) && (await page.locator('#cropBadge').isHidden()), 'phone: Cancel undoes the crop’s changes and closes it');
+    await page.tap('.strip-btn[data-panel=crop]');
+    await idle(page);
+    await page.tap('[data-crop=done]');
+    await idle(page);
+    check(await page.locator('.lc-cats').isVisible(), 'phone: Done goes back to Edit');
+    // Show Original on a phone: a tap shows it, the next tap the edit again; an edit meanwhile too
+    await page.tap('#topOriginalBtn');
     await idle(page);
     await page.waitForTimeout(300);
     check(await page.evaluate(() => window.photoGrading.ui.showOriginal && !document.querySelector('.pane-before').hidden), 'phone: a tap on Show Original shows the original, and it stays');
-    await page.tap('#originalBtn');
+    await page.tap('#topOriginalBtn');
     await idle(page);
     check(await page.evaluate(() => !window.photoGrading.ui.showOriginal), 'phone: the next tap shows the edit again');
-    await page.tap('#originalBtn');
+    await page.tap('#topOriginalBtn');
     await idle(page);
     await page.tap('.lc-cat.action >> nth=0');
     await idle(page);
@@ -826,7 +929,7 @@ try {
       await page.tap('.strip-btn[data-panel=edit]');
       await idle(page);
       check(!(await shown()), 'phone: tapping Edit again shuts it');
-      for (const id of ['crop', 'masking', 'edit', 'remove']) {
+      for (const id of ['masking', 'edit', 'redeye', 'remove']) {
         await page.tap(`.strip-btn[data-panel=${id}]`);
         await idle(page);
       }
@@ -860,7 +963,12 @@ try {
     const [file] = await Promise.all([page.waitForEvent('download', { timeout: 90_000 }), page.tap('#exportBtn')]);
     check(!(await page.locator('#exportDialog').isVisible()) && file.suggestedFilename().endsWith('.jpg'), `phone: Export saves at once with the default options (${file.suggestedFilename()})`);
     // full screen on a phone
-    await page.tap('#fullBtn');
+    // what the desktop's bar under the photo holds, in the top bar's More menu
+    await page.tap('#moreBtn');
+    const more = await page.locator('.lc-menu-item').evaluateAll((b) => b.map((x) => x.dataset.value));
+    check(['layout:split', 'copy', 'paste', 'copyChoose', 'filmstrip', 'fullscreen'].every((v) => more.includes(v)), 'phone: the More menu has Before/After, copy and paste, the filmstrip and full screen');
+    await page.screenshot({ path: `${OUT}/phone-more.png` });
+    await page.tap('.lc-menu-item[data-value=fullscreen]');
     await idle(page);
     check(await page.locator('#fullBar').isVisible(), 'phone: full screen has its controls');
     await page.screenshot({ path: `${OUT}/phone-fullscreen.png` });

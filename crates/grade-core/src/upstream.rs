@@ -500,7 +500,39 @@ pub fn render_view(s: &mut Session, id: PhotoId, req: &ViewRequest, stages: &Arc
         map["warpGrid"] = warp_grid(w, frame.ow, frame.oh);
     }
     let img = out.image;
-    Ok(View { width: img.width, height: img.height, pixels: img.data.into_flattened(), map })
+    let (width, height) = (img.width, img.height);
+    let mut pixels = img.data.into_flattened();
+    if !req.before && expanded(&settings) {
+        clear_outside(&frame, &mut pixels, width, height);
+        map["expanded"] = json!(true);
+    }
+    Ok(View { width, height, pixels, map })
+}
+
+/// Whether the canvas reaches past the photo: Expand, which shows the photo smaller in its frame
+/// (Transform Scale under 100 %) so the crop can take in room around it.
+fn expanded(d: &lightcraft_engine::develop::DevelopSettings) -> bool {
+    d.geometry.scale < 100.0 - 1e-6
+}
+
+/// Clear (alpha 0) the pixels of a render of `frame` (`w` × `h`, RGBA) that fall outside the
+/// photo: the room Expand adds around it is transparent. (LightCraft fills it with its light
+/// neutral `BLANK`, which stays underneath for a file without transparency.)
+fn clear_outside(frame: &Frame, pixels: &mut [u8], w: usize, h: usize) {
+    let Some(warp) = frame.warp.as_ref() else { return };
+    let a = frame.out_to_norm(w, h).0;
+    let (ow, oh) = (frame.ow, frame.oh);
+    for y in 0..h {
+        let py = y as f64 + 0.5;
+        for x in 0..w {
+            let px = x as f64 + 0.5;
+            let q = lightcraft_geom::Point::new((a[0] * px + a[2] * py + a[4]) * ow, (a[1] * px + a[3] * py + a[5]) * oh);
+            let src = warp.to_source(q, 1);
+            if !(src.x >= 0.0 && src.y >= 0.0 && src.x <= ow && src.y <= oh) {
+                pixels[(y * w + x) * 4 + 3] = 0;
+            }
+        }
+    }
 }
 
 /// Samples per side of [`warp_grid`], and the normalized span they cover (past the photo's edges,
@@ -557,8 +589,46 @@ pub struct Encoded {
 /// "resize": {...}}`, see `ExportOptions` in `crates/engine/src/export.rs`); fields left out keep
 /// their defaults.
 pub fn export(s: &mut Session, id: PhotoId, options: &Value) -> Result<Encoded, String> {
-    let o: lightcraft_engine::export::ExportOptions = serde_json::from_value(options.clone()).map_err(|e| format!("export options: {e}"))?;
-    let out = lightcraft_engine::export::export_photo(s, id, &o, 1)?;
+    use lightcraft_engine::export::{ExportFormat, OutputSpace, Resize, ResizeMode};
+    let mut o: lightcraft_engine::export::ExportOptions = serde_json::from_value(options.clone()).map_err(|e| format!("export options: {e}"))?;
+    let (bytes, file_name) = match s.develop_of(id).filter(|d| expanded(d)) {
+        Some(d) => {
+            // Expand: the photo keeps its own resolution, the room around it is added to the file
+            let p = s.catalog.photo(id).ok_or("no such photo")?;
+            if o.resize.is_none() {
+                let (w, h) = lightcraft_engine::export::output_size(p, &o);
+                let long = w.max(h) as f64 * 100.0 / d.geometry.scale.max(1.0);
+                o.resize = Some(Resize { mode: ResizeMode::LongEdge, value: long.round() as f32, height: 0, dont_enlarge: false });
+            }
+            // and is transparent in a file that can be: rendered here, the outside cleared, then
+            // encoded as LightCraft's export does (its sharpening, profile and metadata policy)
+            let alpha = matches!(o.format, ExportFormat::Png | ExportFormat::Webp | ExportFormat::Tiff | ExportFormat::Avif | ExportFormat::Jxl);
+            if alpha && o.color_space == OutputSpace::Srgb && o.bit_depth.is_none_or(|b| b == 8) && o.watermark.is_none() && !o.hdr {
+                let (w, h) = lightcraft_engine::export::output_size(p, &o);
+                let meta = lightcraft_engine::export::export_metadata(p, &s.catalog, &o);
+                let file_name = lightcraft_engine::export::prepare_export(s, id, &o, 1)?.file_name;
+                let job = s.render_job(id, w, h, false, true).ok_or("no such photo")?;
+                let settings = job.settings.clone();
+                let result = job.run();
+                s.accept(&result);
+                let mut img = result.rendered?.image;
+                let p = s.catalog.photo(id).ok_or("no such photo")?;
+                let frame = Frame::with_lens(p.width.max(1) as usize, p.height.max(1) as usize, &settings, true, embedded_lens(p));
+                let mut pixels = std::mem::take(&mut img.data).into_flattened();
+                clear_outside(&frame, &mut pixels, img.width, img.height);
+                img.data = pixels.as_chunks::<4>().0.to_vec();
+                (lightcraft_engine::export::encode_with_metadata(&img, &o, meta.as_ref())?, file_name)
+            } else {
+                let out = lightcraft_engine::export::export_photo(s, id, &o, 1)?;
+                (out.bytes, out.file_name)
+            }
+        }
+        None => {
+            let out = lightcraft_engine::export::export_photo(s, id, &o, 1)?;
+            (out.bytes, out.file_name)
+        }
+    };
+    let out = Encoded { bytes, file_name, mime: "" };
     let ext = out.file_name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
     let mime = match ext.as_str() {
         "jpg" | "jpeg" => "image/jpeg",

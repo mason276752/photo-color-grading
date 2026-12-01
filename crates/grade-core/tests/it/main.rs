@@ -288,6 +288,31 @@ fn profile_thumbnails_and_the_hover_preview_leave_the_edit_alone() {
     assert!(h.render(&json!({"variant": "no.such.profile", "edge": 48})).is_err());
 }
 
+/// Expand: the photo smaller in its frame (Transform Scale), the crop reaching past it; the room
+/// around it is transparent on screen and in a PNG, which keeps the photo at its own resolution.
+#[test]
+fn expand_makes_the_room_around_the_photo_transparent() {
+    let mut h = open();
+    run(&mut h, "develop.set", json!({"control": "geometry.scale", "value": 50}));
+    run(&mut h, "crop.set", json!({"rect": [0.0, 0.0, 1.0, 1.0]}));
+    let f = h.render(&json!({"w": 192, "h": 128})).expect("render");
+    let alpha = |x: usize, y: usize| f.pixels[(y * f.width + x) * 4 + 3];
+    assert_eq!(f.map["expanded"], json!(true));
+    assert_eq!((alpha(1, 1), alpha(f.width - 2, f.height - 2)), (0, 0), "the corners are outside the photo");
+    assert_eq!(alpha(f.width / 2, f.height / 2), 255, "the middle is the photo");
+    let png = h.export(&json!({"format": "png"})).expect("PNG export");
+    let be = |i: usize| u32::from_be_bytes(png.bytes[i..i + 4].try_into().unwrap());
+    assert_eq!(&png.bytes[1..4], b"PNG");
+    assert_eq!((be(16), be(20)), (192, 128), "the photo at its own size (96 × 64) with the room around it");
+    assert_eq!(png.bytes[25], 6, "RGBA: the room is transparent");
+    let jpg = h.export(&json!({"format": "jpeg"})).expect("JPEG export");
+    assert_eq!(&jpg.bytes[..2], &[0xFF, 0xD8]);
+    // Expand off again: an opaque photo
+    run(&mut h, "develop.set", json!({"control": "geometry.scale", "value": 100}));
+    let f = h.render(&json!({"w": 96, "h": 64})).expect("render");
+    assert!(f.map.get("expanded").is_none() && f.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
+}
+
 #[test]
 fn export_encodes_the_edit() {
     let mut h = open();

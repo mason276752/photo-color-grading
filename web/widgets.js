@@ -454,7 +454,9 @@ function closeMenu() {
   openedMenu = null;
 }
 
-function openMenu(btn, items, current, onPick) {
+// The popup menu of a dropdown (or any button): `items` as `dropdown` takes them; `current` the
+// value checked, or a list of them (a menu of switches and actions).
+export function openMenu(btn, items, current, onPick) {
   const again = openedMenu?.btn === btn;
   closeMenu();
   if (again) return;
@@ -466,9 +468,10 @@ function openMenu(btn, items, current, onPick) {
     b.type = 'button';
     b.dataset.value = value;
     b.setAttribute('role', 'option');
-    b.setAttribute('aria-selected', String(value === current));
+    const on = Array.isArray(current) ? current.includes(value) : value === current;
+    b.setAttribute('aria-selected', String(on));
     b.disabled = !!disabled;
-    b.append(el('span', 'lc-menu-check', value === current ? '✓' : ''), el('span', 'grow', label));
+    b.append(el('span', 'lc-menu-check', on ? '✓' : ''), el('span', 'grow', label));
     if (hint) b.append(el('kbd', 'lc-menu-key', hint));
     b.addEventListener('click', () => {
       closeMenu();
@@ -479,7 +482,8 @@ function openMenu(btn, items, current, onPick) {
     if (!disabled) buttons.push(b);
   };
   for (const it of items) {
-    if (it.group) {
+    if (it.divider) menu.append(el('div', 'lc-menu-sep'));
+    else if (it.group) {
       menu.append(el('div', 'lc-menu-group', it.group));
       it.items.forEach(add);
     } else if (!(current === null && it[2])) add(it);

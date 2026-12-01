@@ -79,6 +79,8 @@ button, input, select { font: inherit; color: inherit; }
 .stage { flex: 1; position: relative; overflow: hidden; background: var(--canvas); touch-action: none; min-height: 0; }
 .pane { position: absolute; overflow: hidden; }
 .pane canvas { position: absolute; image-rendering: auto; }
+/* what is transparent in the photo (Expand's room around it, a PNG's own transparency) shows as a checkerboard */
+.pane canvas { background-color: #444; background-image: conic-gradient(#666 25%, transparent 0 50%, #666 0 75%, transparent 0); background-size: 16px 16px; }
 .pane-label {
   position: absolute; left: 8px; top: 8px; z-index: 1;
   padding: 2px 8px; border-radius: 3px; background: rgba(0,0,0,.55); color: var(--text); font-size: 11px;
@@ -136,6 +138,18 @@ button, input, select { font: inherit; color: inherit; }
 .histogram { display: block; width: 100%; height: 96px; background: #262626; border-bottom: 1px solid var(--divider); }
 .panel-body { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding-bottom: max(40px, env(safe-area-inset-bottom)); }
 .lc-empty-panel { padding: 40px 24px; text-align: center; }
+/* a switch (phones: on / off settings, as the phone editors show them) */
+.lc-switch { position: relative; display: flex; align-items: center; gap: 10px; min-height: 40px; color: var(--text-label); font-size: 14px; cursor: pointer; }
+.lc-switch input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.lc-switch-track { position: relative; flex: 0 0 auto; width: 42px; height: 26px; border: 1px solid var(--button-border); border-radius: 13px; background: #383838; transition: background .15s; }
+.lc-switch-track::after { content: ""; position: absolute; top: 3px; left: 3px; width: 18px; height: 18px; border-radius: 50%; background: #8e8e8e; transition: transform .15s, background .15s; }
+.lc-switch input:checked + .lc-switch-track { background: var(--accent); border-color: var(--accent); }
+.lc-switch input:checked + .lc-switch-track::after { transform: translateX(16px); background: #fff; }
+.lc-switch input:focus-visible + .lc-switch-track { outline: 2px solid var(--focus); outline-offset: 2px; }
+.lc-expand input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.lc-expand input:checked + .lc-switch-track { background: var(--accent); border-color: var(--accent); }
+.lc-expand input:checked + .lc-switch-track::after { transform: translateX(16px); background: #fff; }
+.lc-expand input:focus-visible + .lc-switch-track { outline: 2px solid var(--focus); outline-offset: 2px; }
 
 /* the profile browser (panels/profiles.rs): thumbnails of the photo with each profile, by group */
 .lc-profiles-head { display: flex; align-items: center; gap: 6px; height: 46px; padding: 0 12px; }
@@ -168,6 +182,8 @@ button, input, select { font: inherit; color: inherit; }
 /* shut (the active tool's button again, F8, Shift+Tab): only the tool strip stays, the photo takes the room */
 body.panel-shut .panel { display: none; }
 .panel-grip { display: none; }
+.phone-only { display: none; }
+.lc-menu-sep { height: 1px; margin: 4px 0; background: var(--button-border); opacity: .6; }
 .panel-foot:empty { display: none; }
 
 /* ---------------------------------------------------------------- tool strip */
@@ -421,7 +437,7 @@ body.fullview .toast { bottom: calc(max(16px, env(safe-area-inset-bottom)) + 64p
   }
   .panel-grip::before { content: ""; position: absolute; left: 50%; top: 9px; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--text-disabled); }
   .panel-foot { flex: 0 0 auto; border-top: 1px solid var(--divider); }
-  .lc-cats { display: flex; align-items: center; gap: 2px; padding: 5px 6px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+  .lc-cats { position: relative; display: flex; align-items: center; gap: 2px; padding: 5px 6px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
   .lc-cats::-webkit-scrollbar { display: none; }
   .lc-cat {
     /* (wide enough that the last category on screen shows only in part: the row scrolls) */
@@ -431,10 +447,60 @@ body.fullview .toast { bottom: calc(max(16px, env(safe-area-inset-bottom)) + 64p
     -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
   }
   .lc-cat-label { font-size: 11px; line-height: 1; white-space: nowrap; }
-  .lc-cat[aria-selected="true"] { background: var(--pressed); color: var(--text); }
+  .lc-cat[aria-selected="true"], .lc-cat[aria-pressed="true"] { background: var(--pressed); color: var(--text); }
   .lc-cat:active { background: var(--hover); }
   .lc-cat-sep { flex: 0 0 1px; height: 30px; margin: 0 4px; background: var(--button-border); }
   .lc-compact { padding-top: 4px; }
+  /* the bar under the photo goes into the top bar (Show Original) and its More menu */
+  .bottombar { display: none; }
+  .tb-btn.phone-only { display: inline-flex; }
+  /* the Edit category tapped again: folded away, the categories and tools stay */
+  body.sheet-folded .panel-body, body.sheet-folded .panel-grip { display: none; }
+  /* a category's tabs (Effects | Vignette | Grain…), centred while they fit */
+  .lc-subtabs { display: flex; gap: 22px; padding: 2px 16px 6px; overflow-x: auto; scrollbar-width: none; }
+  .lc-subtabs::-webkit-scrollbar { display: none; }
+  .lc-subtab:first-child { margin-left: auto; }
+  .lc-subtab:last-child { margin-right: auto; }
+  .lc-subtab {
+    flex: 0 0 auto; padding: 8px 2px 7px; border: 0; border-bottom: 2px solid transparent; background: none;
+    color: var(--text-dim); font-size: 14px; white-space: nowrap; cursor: pointer;
+  }
+  .lc-subtab[aria-selected="true"] { color: var(--text); border-bottom-color: var(--text); }
+  /* a category's switches and the buttons that open its larger tools */
+  .lc-top-row { gap: 8px; padding-top: 4px; padding-bottom: 6px; flex-wrap: nowrap; }
+  .lc-open-btn {
+    display: inline-flex; align-items: center; gap: 7px; height: 38px; padding: 0 12px; flex: 0 0 auto;
+    border: 1px solid var(--button-border); border-radius: 6px; background: var(--button); color: var(--text-label);
+    font-size: 14px; white-space: nowrap; cursor: pointer;
+  }
+  .lc-view-head { display: flex; align-items: center; gap: 6px; height: 40px; padding: 0 12px; }
+  .lc-view-title { font-size: 15px; font-weight: 600; color: var(--text); }
+  /* the crop, as phone editors lay it out: round buttons around the straighten dial, the ratios in
+     a row, Cancel and Done in the tools' place */
+  body.crop-mode .strip, body.crop-mode .panel-grip { display: none; }
+  body.crop-mode .panel-body { height: auto; max-height: 46dvh; padding-bottom: 4px; }
+  .lc-crop-tools { display: flex; align-items: center; gap: 8px; padding: 2px 14px 4px; }
+  .lc-round { flex: 0 0 auto; width: 42px; height: 42px; border: 1px solid var(--button-border); border-radius: 50%; background: var(--button); }
+  .lc-dial { position: relative; flex: 1; min-width: 0; height: 46px; touch-action: none; cursor: ew-resize; }
+  .lc-dial canvas { display: block; width: 100%; height: 100%; }
+  .lc-dial-value { position: absolute; top: 2px; left: 50%; transform: translateX(-50%); color: var(--text); font-size: 12px; pointer-events: none; }
+  .lc-crop-aspects { padding-top: 2px; }
+  .lc-expand { position: relative; cursor: pointer; }
+  .lc-expand .lc-switch-track { margin: 2px 0; }
+  .lc-crop-foot { display: flex; align-items: center; justify-content: space-between; padding: 4px 8px max(4px, env(safe-area-inset-bottom)); border-top: 1px solid var(--divider); }
+  .lc-crop-foot .lc-icon-btn { width: 44px; height: 44px; }
+  .lc-crop-title { color: var(--text); font-size: 15px; }
+  /* the profiles in a row that scrolls sideways */
+  .lc-profiles-menu { padding: 0 16px 2px; }
+  .lc-profile-strip { position: relative; display: flex; gap: 6px; padding: 6px 16px 10px; overflow-x: auto; scroll-snap-type: x proximity; scroll-padding: 0 16px; scrollbar-width: none; overscroll-behavior-x: contain; }
+  .lc-profile-strip::-webkit-scrollbar { display: none; }
+  .lc-profile.tile { position: relative; flex: 0 0 92px; gap: 0; scroll-snap-align: start; }
+  .lc-profile.tile .lc-profile-thumb { width: 92px; height: 92px; aspect-ratio: auto; }
+  .lc-profile.tile .lc-profile-name {
+    position: absolute; left: 0; right: 0; bottom: 0; padding: 3px 5px; border-radius: 0 0 3px 3px;
+    background: rgba(0,0,0,.55); color: var(--text); font-size: 11px;
+  }
+  .lc-profile.tile.applied .lc-profile-name { background: var(--accent); }
   /* messages over the photo's top, clear of the panel and the tools */
   body:not(.fullview) .toast { top: calc(env(safe-area-inset-top) + 56px); bottom: auto; transform: translate(-50%, -20px); }
   body:not(.fullview) .toast.show { transform: translate(-50%, 0); }

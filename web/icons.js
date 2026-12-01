@@ -47,6 +47,11 @@ const P = {
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
   more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
+  // the crop on phones: swap the ratio, the ratios, a social size, free
+  rotateAspect: '<path d="M4 9V5h4M4 15v4h4M20 15v4h-4"/><path d="M13 5h4a3 3 0 0 1 3 3v2"/><path d="m22.5 8-2.5 2.5L17.5 8"/>',
+  ratios: '<rect x="3" y="9" width="12" height="11" rx="1"/><path d="M7 9V5h13v11h-5"/>',
+  instagram: '<path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><circle cx="12" cy="12" r="3.5"/>',
+  free: '<rect x="4" y="6" width="16" height="12" rx="1" stroke-dasharray="3 2.4"/>',
   // the Edit categories on phones (Light, Color, Effects, Detail, Optics, Calibration) and Auto / Reset
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6 6 6M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/>',
   thermo: '<path d="M14 14.6V4.5a2 2 0 0 0-4 0v10.1a4 4 0 1 0 4 0z"/><path d="M12 9v7"/>',

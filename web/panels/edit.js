@@ -42,6 +42,7 @@ export function render(app, root, { foot } = {}) {
   const bw = d.treatment === 'bw';
   const fly = (box, id, title, icon, body) =>
     box.append(flyout({ id, title, icon, body, open: app.flyoutOpen(id), onToggle: () => app.toggleFlyout(id) }));
+  const merge = (settings, label) => app.run('develop.merge', { settings, label });
 
   // the profile: LightCraft's profiles under their group headings (Basic, Film, …), each group once
   const profile = (box) => {
@@ -62,12 +63,12 @@ export function render(app, root, { foot } = {}) {
     if (d.profile?.id !== 'lc.color') box.append(sl('profile.amount') || '');
   };
 
-  const bodies = {
-    light: (b) => {
-      add(b, 'light.exposure', 'light.contrast', 'light.highlights', 'light.shadows', 'light.whites', 'light.blacks');
-      fly(b, 'curve', 'Curve', 'curve', (f) => curveEditor(app, f));
-    },
-    color: (b) => {
+  // The panel's pieces: a desktop puts them together into LightCraft's sections, a phone into
+  // categories with tabs and sub-views (`renderCompact`).
+  const parts = {
+    light: (b) => add(b, 'light.exposure', 'light.contrast', 'light.highlights', 'light.shadows', 'light.whites', 'light.blacks'),
+    curve: (b) => curveEditor(app, b),
+    wb: (b) => {
       const modes = app.catalog.wbModes.map((m) => [m.id, t(m.label)]).concat([['custom', t('Custom'), true]]);
       const wb = row(
         dropdown(modes, d.wb?.mode || 'asShot', (mode) => app.run('develop.wb', { mode }), { label: t('White Balance'), title: t('White Balance') }),
@@ -77,63 +78,100 @@ export function render(app, root, { foot } = {}) {
       wb.classList.add('lc-pad');
       b.append(wb);
       app.bind((s) => wb.querySelector('.lc-dropdown').setValue(s.settings.wb?.mode || 'asShot'));
-      add(b, 'wb.temp', 'wb.tint', 'color.vibrance', 'color.saturation');
-      fly(b, 'mixer', bw ? 'B&W Mixer' : 'Color Mixer', 'radial', (f) => mixer(app, f));
-      fly(b, 'grading', 'Color Grading', 'gradeAll', (f) => grading(app, f));
     },
-    effects: (b) => {
-      add(b, 'effects.texture', 'effects.clarity', 'effects.dehaze');
-      b.append(subTitle(t('Vignette')));
+    color: (b) => add(b, 'wb.temp', 'wb.tint', 'color.vibrance', 'color.saturation'),
+    mixer: (b) => mixer(app, b),
+    grading: (b) => grading(app, b),
+    effects: (b) => add(b, 'effects.texture', 'effects.clarity', 'effects.dehaze'),
+    vignette: (b) => {
       const styles = [['highlightPriority', t('Highlight')], ['colorPriority', t('Color')], ['paintOverlay', t('Paint')]];
-      const seg = segmented(styles, d.vignette?.style, (style) => app.run('develop.merge', { settings: { vignette: { style } }, label: 'Vignette' }));
+      const seg = segmented(styles, d.vignette?.style, (style) => merge({ vignette: { style } }, 'Vignette'));
       b.append(padded(seg));
       app.bind((s) => seg.querySelectorAll('button').forEach((x, i) => x.setAttribute('aria-pressed', String(styles[i][0] === s.settings.vignette?.style))));
       const vig = (s) => (s.values['vignette.amount'] || 0) !== 0;
       b.append(sl('vignette.amount') || '');
       for (const id of ['vignette.midpoint', 'vignette.feather', 'vignette.roundness', 'vignette.highlights']) b.append(sl(id, { enabled: vig }) || '');
-      b.append(subTitle(t('Grain')));
+    },
+    grain: (b) => {
       const grain = (s) => (s.values['grain.amount'] || 0) !== 0;
       b.append(sl('grain.amount') || '', sl('grain.size', { enabled: grain }) || '', sl('grain.roughness', { enabled: grain }) || '');
     },
-    detail: (b) => {
+    sharpen: (b) => {
       const sharp = (s) => (s.values['detail.sharpenAmount'] || 0) > 0;
       b.append(sl('detail.sharpenAmount') || '');
       for (const id of ['detail.sharpenRadius', 'detail.sharpenDetail', 'detail.sharpenMasking']) b.append(sl(id, { enabled: sharp }) || '');
-      b.append(subTitle(t('Noise Reduction')));
-      add(b, 'detail.nrLuminance', 'detail.nrDetail', 'detail.nrContrast', 'detail.nrColor', 'detail.nrColorDetail', 'detail.nrColorSmoothness');
-      if (state.photo.raw) {
-        b.append(padded(checkbox(t('Remove Hot Pixels'), d.detail?.nr_outliers, (on) => app.run('develop.merge', { settings: { detail: { nr_outliers: on } }, label: 'Remove Hot Pixels' }))));
-      }
     },
-    optics: (b) => {
-      const checks = padded(
-        checkbox(t('Remove Chromatic Aberration'), d.optics?.remove_ca, (on) => app.run('develop.merge', { settings: { optics: { remove_ca: on } }, label: 'Remove CA' })),
-        checkbox(t('Enable Lens Corrections'), d.optics?.lens_profile, (on) => app.run('develop.merge', { settings: { optics: { lens_profile: on } }, label: 'Lens Corrections' })),
-      );
-      b.append(checks);
+    noise: (b) => add(b, 'detail.nrLuminance', 'detail.nrDetail', 'detail.nrContrast'),
+    colorNoise: (b) => add(b, 'detail.nrColor', 'detail.nrColorDetail', 'detail.nrColorSmoothness'),
+    hotPixels: (b) => {
+      if (state.photo.raw) b.append(padded(checkbox(t('Remove Hot Pixels'), d.detail?.nr_outliers, (on) => merge({ detail: { nr_outliers: on } }, 'Remove Hot Pixels'))));
+    },
+    lens: (b, toggle = checkbox) => {
+      b.append(padded(
+        toggle(t('Remove Chromatic Aberration'), d.optics?.remove_ca, (on) => merge({ optics: { remove_ca: on } }, 'Remove CA')),
+        toggle(t('Enable Lens Corrections'), d.optics?.lens_profile, (on) => merge({ optics: { lens_profile: on } }, 'Lens Corrections')),
+      ));
       if (d.optics?.lens_profile) {
         const has = () => !!state.photo.lens;
         b.append(sl('optics.profileDistortion', { enabled: has }) || '', sl('optics.profileVignetting', { enabled: has }) || '');
       }
-      b.append(subTitle(t('Manual')));
+    },
+    manual: (b) => {
       add(b, 'optics.distortion', 'optics.vignetting');
       b.append(sl('optics.vignettingMidpoint', { enabled: (s) => (s.values['optics.vignetting'] || 0) !== 0 }) || '');
-      fly(b, 'defringe', 'Defringe', 'picker', (f) => {
-        f.append(subTitle(t('Manual')));
-        const purple = (s) => (s.values['optics.defringePurple'] || 0) > 0;
-        const green = (s) => (s.values['optics.defringeGreen'] || 0) > 0;
-        f.append(sl('optics.defringePurple') || '', sl('optics.defringePurpleHueLo', { enabled: purple }) || '', sl('optics.defringePurpleHueHi', { enabled: purple }) || '');
-        f.append(sl('optics.defringeGreen') || '', sl('optics.defringeGreenHueLo', { enabled: green }) || '', sl('optics.defringeGreenHueHi', { enabled: green }) || '');
-        f.append(subTitle(t('Lateral Chromatic Aberration')));
-        add(f, 'optics.caRed', 'optics.caBlue');
-      });
+    },
+    defringe: (f) => {
+      f.append(subTitle(t('Manual')));
+      const purple = (s) => (s.values['optics.defringePurple'] || 0) > 0;
+      const green = (s) => (s.values['optics.defringeGreen'] || 0) > 0;
+      f.append(sl('optics.defringePurple') || '', sl('optics.defringePurpleHueLo', { enabled: purple }) || '', sl('optics.defringePurpleHueHi', { enabled: purple }) || '');
+      f.append(sl('optics.defringeGreen') || '', sl('optics.defringeGreenHueLo', { enabled: green }) || '', sl('optics.defringeGreenHueHi', { enabled: green }) || '');
+      f.append(subTitle(t('Lateral Chromatic Aberration')));
+      add(f, 'optics.caRed', 'optics.caBlue');
+    },
+    calShadows: (b) => add(b, 'calibration.shadowsTint'),
+    calRed: (b) => add(b, 'calibration.redHue', 'calibration.redSat'),
+    calGreen: (b) => add(b, 'calibration.greenHue', 'calibration.greenSat'),
+    calBlue: (b) => add(b, 'calibration.blueHue', 'calibration.blueSat'),
+  };
+
+  const bodies = {
+    light: (b) => {
+      parts.light(b);
+      fly(b, 'curve', 'Curve', 'curve', parts.curve);
+    },
+    color: (b) => {
+      parts.wb(b);
+      parts.color(b);
+      fly(b, 'mixer', bw ? 'B&W Mixer' : 'Color Mixer', 'radial', parts.mixer);
+      fly(b, 'grading', 'Color Grading', 'gradeAll', parts.grading);
+    },
+    effects: (b) => {
+      parts.effects(b);
+      b.append(subTitle(t('Vignette')));
+      parts.vignette(b);
+      b.append(subTitle(t('Grain')));
+      parts.grain(b);
+    },
+    detail: (b) => {
+      parts.sharpen(b);
+      b.append(subTitle(t('Noise Reduction')));
+      parts.noise(b);
+      parts.colorNoise(b);
+      parts.hotPixels(b);
+    },
+    optics: (b) => {
+      parts.lens(b);
+      b.append(subTitle(t('Manual')));
+      parts.manual(b);
+      fly(b, 'defringe', 'Defringe', 'picker', parts.defringe);
     },
     calibration: (b) => {
       b.append(subTitle(t('Shadows')));
-      add(b, 'calibration.shadowsTint');
-      for (const [title, k] of [['Red Primary', 'red'], ['Green Primary', 'green'], ['Blue Primary', 'blue']]) {
+      parts.calShadows(b);
+      for (const [title, k] of [['Red Primary', 'calRed'], ['Green Primary', 'calGreen'], ['Blue Primary', 'calBlue']]) {
         b.append(subTitle(t(title)));
-        add(b, `calibration.${k}Hue`, `calibration.${k}Sat`);
+        parts[k](b);
       }
     },
   };
@@ -146,7 +184,7 @@ export function render(app, root, { foot } = {}) {
     bodies.more = (b) => extra.forEach((c) => b.append(sl(c.id) || ''));
   }
 
-  if (app.compact && foot) return renderCompact(app, root, foot, { sections, bodies, bw });
+  if (app.compact && foot) return renderCompact(app, root, foot, { sections, bodies, parts, bw });
   // the profile browser, in the panel's place until Back (or Esc)
   if (ui.profileBrowser) return Profiles.render(app, root, { columns: 2, back: () => app.setUi({ profileBrowser: false }) });
 
@@ -175,29 +213,93 @@ export function render(app, root, { foot } = {}) {
   }
 }
 
-// Phones: one category at a time, as phone photo editors do. A row of categories along the bottom
-// (Auto first and Reset last, both actions), and above it only the chosen one's controls, so the
+// Phones, as the phone photo editors have it: one category at a time, picked in the row along the
+// panel's bottom (Auto first and Reset last, both actions); the chosen one again folds the panel
+// away, the row staying, so the photo has the room. A category starts with its switches and the
+// buttons that open its larger tools (Curve; Color Grading, Color Mixer), each in a view of its
+// own with the way back, or splits its controls into tabs (Effects | Vignette | Grain…), so the
 // panel stays low and the photo keeps the width of the screen.
-function renderCompact(app, root, foot, { sections, bodies, bw }) {
+function renderCompact(app, root, foot, { sections, bodies, parts, bw }) {
   const { t, state, ui } = app;
   const d = state.settings;
   const tabs = [...sections, ['profile', 'Profile', 'profileGrid']];
   const current = tabs.some(([id]) => id === ui.editTab) ? ui.editTab : 'light';
+  const folded = !!ui.editFolded;
   root.classList.add('lc-compact');
   root.dataset.tab = current;
 
-  // the profiles as thumbnails of the photo: a tap applies one
-  if (current === 'profile') Profiles.render(app, root, { columns: 3 });
-  else {
+  // a category split into tabs, as the phone editors split theirs
+  const TABS = {
+    effects: [['effects', 'Effects'], ['vignette', 'Vignette'], ['grain', 'Grain']],
+    detail: [['sharpen', 'Sharpening'], ['noise', 'Noise Reduction'], ['colorNoise', 'Color Noise Reduction']],
+    optics: [['lens', 'Lens Corrections'], ['manual', 'Manual'], ['defringe', 'Defringe']],
+    calibration: [['calShadows', 'Shadows'], ['calRed', 'Red Primary'], ['calGreen', 'Green Primary'], ['calBlue', 'Blue Primary']],
+  };
+  // the larger tools a category opens in a view of their own
+  const VIEWS = {
+    curve: ['light', 'Curve', parts.curve],
+    grading: ['color', 'Color Grading', parts.grading],
+    mixer: ['color', bw ? 'B&W Mixer' : 'Color Mixer', parts.mixer],
+  };
+  const view = VIEWS[ui.editView]?.[0] === current ? ui.editView : '';
+  const opener = (id, icon) => {
+    const b = el('button', 'lc-open-btn');
+    b.type = 'button';
+    b.dataset.view = id;
+    b.innerHTML = svg(icon, 18);
+    b.append(el('span', null, t(VIEWS[id][1])));
+    b.addEventListener('click', () => app.setUi({ editView: id, tool: '' }));
+    return b;
+  };
+
+  if (folded) {
+    // (nothing above the row while folded)
+  } else if (current === 'profile') {
+    Profiles.strip(app, root);
+  } else if (view) {
+    const head = el('div', 'lc-view-head');
+    head.append(iconButton('chevronLeft', t('Back'), () => app.setUi({ editView: '', tool: '' })), el('span', 'lc-view-title', t(VIEWS[view][1])));
+    root.append(head);
+    VIEWS[view][2](root);
+  } else {
     // a section whose effect is off says so, with the eye to turn it on again
     if (current !== 'more' && (d.disabled_sections || []).includes(current)) {
       const off = row(iconButton('eyeOff', t('Show / hide'), () => app.run('develop.sectionEnabled', { section: current, enabled: true })), el('span', 'lc-hint', t('Show / hide')));
       off.classList.add('lc-pad');
       root.append(off);
     }
-    // Color starts with Black & White, as the phone editors have it
-    if (current === 'color') root.append(padded(row(textButton(t('B&W'), () => app.run('develop.treatment', {}), { active: bw, title: t('Black & White') }))));
-    bodies[current](root);
+    if (current === 'light') {
+      const top = row(el('span', 'grow'), opener('curve', 'curve'));
+      top.classList.add('lc-pad', 'lc-top-row');
+      root.append(top);
+      parts.light(root);
+    } else if (current === 'color') {
+      const top = row(switchToggle(t('B&W'), bw, () => app.run('develop.treatment', {})), el('span', 'grow'), opener('grading', 'gradeAll'), opener('mixer', 'radial'));
+      top.classList.add('lc-pad', 'lc-top-row');
+      root.append(top);
+      parts.wb(root);
+      parts.color(root);
+    } else if (TABS[current]) {
+      const list = TABS[current];
+      const sub = list.some(([k]) => k === ui.editSub?.[current]) ? ui.editSub[current] : list[0][0];
+      const bar = el('div', 'lc-subtabs');
+      bar.setAttribute('role', 'tablist');
+      for (const [k, label] of list) {
+        const b = el('button', 'lc-subtab', t(label));
+        b.type = 'button';
+        b.dataset.sub = k;
+        b.setAttribute('role', 'tab');
+        b.setAttribute('aria-selected', String(k === sub));
+        b.addEventListener('click', () => app.setUi({ editSub: { ...(ui.editSub || {}), [current]: k }, tool: '' }));
+        bar.append(b);
+      }
+      root.append(bar);
+      if (sub === 'lens') parts.lens(root, switchToggle);
+      else parts[sub](root);
+      if (sub === 'noise') parts.hotPixels(root);
+    } else {
+      bodies[current](root);
+    }
   }
 
   const bar = el('div', 'lc-cats');
@@ -209,6 +311,7 @@ function renderCompact(app, root, foot, { sections, bodies, bw }) {
     if (!action) {
       b.setAttribute('role', 'tab');
       b.setAttribute('aria-selected', String(selected));
+      b.setAttribute('aria-expanded', String(selected && !folded));
     }
     b.innerHTML = svg(icon, 22);
     b.append(el('span', 'lc-cat-label', t(label)));
@@ -216,7 +319,11 @@ function renderCompact(app, root, foot, { sections, bodies, bw }) {
     return b;
   };
   bar.append(item(null, 'Auto', 'wand', () => app.autoSettings(), { action: true }), el('span', 'lc-cat-sep'));
-  for (const [id, title, icon] of tabs) bar.append(item(id, title, icon, () => app.setUi({ editTab: id, tool: '' }), { selected: id === current }));
+  for (const [id, title, icon] of tabs) {
+    // the chosen category again folds the panel away (and opens it again)
+    const pick = () => app.setUi(id === current ? { editFolded: !folded, tool: '' } : { editTab: id, editFolded: false, editView: '', tool: '' });
+    bar.append(item(id, title, icon, pick, { selected: id === current }));
+  }
   bar.append(el('span', 'lc-cat-sep'), item(null, 'Reset', 'reset', () => app.run('develop.reset', {}), { action: true }));
   foot.append(bar);
   // the chosen category in view
@@ -224,6 +331,18 @@ function renderCompact(app, root, foot, { sections, bodies, bw }) {
     const sel = bar.querySelector('[aria-selected=true]');
     if (sel) bar.scrollLeft = Math.max(0, sel.offsetLeft - (bar.clientWidth - sel.offsetWidth) / 2);
   });
+}
+
+// A switch, as the phone editors show an on / off setting (a checkbox underneath).
+function switchToggle(label, checked, onChange) {
+  const l = el('label', 'lc-switch');
+  const c = el('input');
+  c.type = 'checkbox';
+  c.setAttribute('role', 'switch');
+  c.checked = !!checked;
+  c.addEventListener('change', () => onChange(c.checked));
+  l.append(c, el('span', 'lc-switch-track'), el('span', 'lc-switch-label', label));
+  return l;
 }
 
 // ------------------------------------------------------------------------------- tone curve
