@@ -28,6 +28,22 @@ const ALLOWED: &[&str] = &[
     "photo.flipHorizontal",
     "photo.flipVertical",
     "photo.inspect",
+    // Presets (applying, creating, starring, renaming, deleting the library's own: not the files)
+    "preset.apply",
+    "preset.create",
+    "preset.delete",
+    "preset.favorite",
+    "preset.rename",
+    // Info and Keywords: the photo's rating, colour label, IPTC fields and keywords
+    "photo.setMeta",
+    "photo.rate",
+    "photo.label",
+    "photo.allMetadata",
+    "keyword.list",
+    "keyword.suggest",
+    "keyword.sets",
+    "keyword.useSet",
+    "keyword.toggleFromSet",
 ];
 
 /// Where the library lives.
@@ -181,6 +197,50 @@ impl Host {
         Ok(Value::Null)
     }
 
+    /// Close photos of this visit (`ids`; the one shown when none are given): they leave the
+    /// filmstrip and their files leave memory, while their edits stay in the library, so opening
+    /// one again brings it back as it was left. When the photo shown closes, the open photo that
+    /// takes its place is shown (else the one before it), none when it was the last.
+    fn close(&mut self, params: &Value) -> Result<Value, String> {
+        let mut ids: Vec<_> =
+            params["ids"].as_array().map(|a| a.iter().filter_map(Value::as_u64).map(upstream::photo_id).collect()).unwrap_or_default();
+        if ids.is_empty() {
+            ids.extend(self.photo);
+        }
+        let shown = self.photo;
+        let at = shown.and_then(|s| self.visit.iter().position(|p| *p == s));
+        for id in &ids {
+            if !self.visit.contains(id) {
+                continue;
+            }
+            self.visit.retain(|p| p != id);
+            if let (Some(path), Ok(mut m)) = (upstream::file_path(&self.session, *id), self.originals.lock()) {
+                m.remove(&path);
+            }
+        }
+        if shown.is_some_and(|s| ids.contains(&s)) {
+            match at.and_then(|i| self.visit.get(i.min(self.visit.len().saturating_sub(1)))).copied() {
+                Some(next) => {
+                    self.show(next.0)?;
+                    upstream::select(&mut self.session, &[next.0], Some(next.0), "replace")?;
+                }
+                None => {
+                    self.photo = None;
+                    self.camera.clear();
+                    self.stages = Arc::default();
+                    self.before_stages = Arc::default();
+                    self.hover_stages = Arc::default();
+                }
+            }
+        } else if let Some(s) = shown {
+            // the selection keeps to the photos still open
+            let (_, selected) = upstream::selection(&self.session);
+            let keep: Vec<u64> = selected.iter().filter(|p| self.visit.contains(p)).map(|p| p.0).collect();
+            upstream::select(&mut self.session, &keep, Some(s.0), "replace")?;
+        }
+        Ok(Value::Null)
+    }
+
     fn photo(&self) -> Result<lightcraft_engine::catalog::PhotoId, String> {
         self.photo.ok_or_else(|| "no photo is open".to_string())
     }
@@ -190,6 +250,7 @@ impl Host {
         match id {
             "host.show" => return self.show(params["id"].as_u64().ok_or("host.show: missing id")?).map(|_| Value::Null),
             "host.select" => return self.select(params),
+            "host.close" => return self.close(params),
             _ => {}
         }
         self.photo()?;
@@ -231,17 +292,20 @@ impl Host {
             "history": history,
             "parametricCurve": upstream::parametric_curve(&self.session, id),
             "film": self.visit.iter().map(|p| upstream::film_cell(&self.session, *p)).collect::<Vec<_>>(),
+            "meta": upstream::photo_meta(&self.session, id),
+            "presets": upstream::presets_json(&self.session),
         })
     }
 
-    /// Render the open photo: `{w, h, draft?, before?, applyCrop?, overlay?, profile?}` (`profile`:
-    /// with that profile instead of its own, for the profile browser's hover), a filmstrip thumbnail:
-    /// `{thumb: id, edge}`, or the open photo with a profile, small: `{variant: profile, edge}`.
+    /// Render the open photo: `{w, h, draft?, before?, applyCrop?, overlay?, profile? | preset?}`
+    /// (with that look in place of its own, for the hover previews), a filmstrip thumbnail:
+    /// `{thumb: id, edge}`, or the open photo with a look, small: `{variant: {profile | preset}, edge}`.
     pub fn render(&mut self, req: &Value) -> Result<View, String> {
-        if let Some(profile) = req.get("variant").and_then(Value::as_str) {
+        if let Some(look) = req.get("variant").map(|v| if v.is_string() { json!({"profile": v}) } else { v.clone() }) {
+            let look = upstream::Look::from_json(&look).ok_or("variant is {profile} or {preset}")?;
             let edge = req.get("edge").and_then(Value::as_u64).unwrap_or(256) as usize;
             let id = self.photo()?;
-            return upstream::profile_thumbnail(&mut self.session, id, profile, edge);
+            return upstream::look_thumbnail(&mut self.session, id, &look, edge);
         }
         if let Some(t) = req.get("thumb").and_then(Value::as_u64) {
             let edge = req.get("edge").and_then(Value::as_u64).unwrap_or(256) as usize;
@@ -254,7 +318,7 @@ impl Host {
         let req = upstream::ViewRequest::from_json(req);
         let stages = if req.before {
             self.before_stages.clone()
-        } else if req.profile.is_some() {
+        } else if req.look.is_some() {
             self.hover_stages.clone()
         } else {
             self.stages.clone()

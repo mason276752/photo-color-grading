@@ -141,7 +141,8 @@ try {
   // ---------------------------------------------------------------- desktop
   {
     const { ctx, page, errors } = await newPage({ viewport: { width: 1400, height: 900 }, acceptDownloads: true });
-    check((await page.locator('.strip-btn').count()) === 7, 'the tool strip has Edit, Crop, Remove, Masking, Red Eye, Versions, History');
+    const stripIds = await page.locator('.strip-btn').evaluateAll((b) => b.map((x) => x.dataset.panel));
+    check(stripIds.join() === 'presets,edit,crop,remove,masking,redeye,versions,history,keywords,info', `the tool strip is LightCraft's (${stripIds.join(', ')})`);
     await openPhoto(page, 'gradient.jpg', 'image/jpeg', await makeJpeg(page, 1800, 1200));
     check(await page.locator('#empty').isHidden(), 'the start screen goes away');
     check((await page.locator('.lc-slider').count()) > 8, 'the Edit panel is built from LightCraft controls');
@@ -268,7 +269,7 @@ try {
       await idle(page);
       // (in colour again; within a few levels, as a JPEG decoded at another of the engine's source sizes is)
       const gone = await means(page);
-      check(Math.abs(gone[0] - gone[2]) > 10 && Math.abs(sum(gone) - sum(colour)) < 10 && (await page.locator('#hoverBadge').isHidden()) && !(await page.evaluate(() => window.photoGrading.hoveredProfile)), 'profile browser: the mouse gone, the photo is as it was');
+      check(Math.abs(gone[0] - gone[2]) > 10 && Math.abs(sum(gone) - sum(colour)) < 10 && (await page.locator('#hoverBadge').isHidden()) && !(await page.evaluate(() => window.photoGrading.hoveredLook)), 'profile browser: the mouse gone, the photo is as it was');
       await page.click('.lc-profile[data-profile="lc.vivid"]');
       await idle(page);
       check(await state(page, '(s) => s.settings.profile?.id === "lc.vivid" && s.history.history.at(-1) !== undefined'), 'profile browser: a click applies the profile');
@@ -277,6 +278,93 @@ try {
       await idle(page);
       check(await page.locator('[data-control="light.exposure"]').isVisible(), 'profile browser: Back returns to Edit');
       await page.click('#undoBtn');
+      await idle(page);
+    }
+
+    // Presets (LightCraft's): resting on one previews it, nothing committed; a click applies it,
+    // one undo step, with Amount to set how much (the step replaced); the star favours it; + makes one
+    {
+      const steps = () => state(page, '(s) => s.history.history.slice(0, (s.history.cursor ?? s.history.history.length - 1) + 1)');
+      await page.keyboard.press('Shift+P');
+      await idle(page);
+      const rows = await page.locator('.lc-preset').count();
+      check(rows > 5 && (await page.locator('.strip-btn[data-panel=presets][aria-pressed=true]').count()) === 1, `presets: Shift+P opens LightCraft's presets (${rows})`);
+      const first = page.locator('.lc-preset').first();
+      const pid = await first.getAttribute('data-preset');
+      const settings0 = await state(page, '(s) => JSON.stringify(s.settings)');
+      const pick = await first.locator('.lc-preset-pick').boundingBox();
+      await page.mouse.move(pick.x + 60, pick.y + pick.height / 2);
+      await idle(page);
+      check((await page.locator('#hoverBadge').isVisible()) && (await page.evaluate(() => window.photoGrading.hoveredLook?.preset)) === pid && (await state(page, '(s) => JSON.stringify(s.settings)')) === settings0, 'presets: resting the mouse on one previews it, nothing committed');
+      const n0 = (await steps()).length;
+      await first.locator('.lc-preset-pick').click();
+      await idle(page);
+      let h = await steps();
+      check(h.length === n0 + 1 && /^Preset/.test(h.at(-1)), `presets: a click applies it, one undo step (${h.at(-1)})`);
+      check(await page.locator('[data-control="presetAmount"]').isVisible(), 'presets: Amount for the preset just applied');
+      await page.locator('[data-control="presetAmount"] .lc-slider-value').fill('50');
+      await page.locator('[data-control="presetAmount"] .lc-slider-value').press('Enter');
+      await idle(page);
+      h = await steps();
+      check(h.length === n0 + 1 && /^Preset/.test(h.at(-1)), 'presets: Amount replaces the preset’s step');
+      await first.hover();
+      await first.locator('.lc-preset-star').click();
+      await idle(page);
+      check((await state(page, `(s) => s.presets.find((p) => p.id === ${JSON.stringify(pid)}).favorite`)) && (await page.locator('[data-group="lc:favorites"]').count()) === 1, 'presets: the star puts it in Favorites');
+      await page.locator('.lc-preset').first().hover();
+      await page.locator('.lc-preset').first().locator('.lc-preset-star').click();
+      await idle(page);
+      await page.getByRole('button', { name: 'Create Preset…', exact: true }).click();
+      await page.fill('.lc-preset-dialog input[aria-label="Name"]', 'Mine');
+      await page.click('.lc-preset-dialog button[value=create]');
+      await idle(page);
+      check(await state(page, '(s) => s.presets.some((p) => p.name === "Mine" && !p.builtin)'), 'presets: + makes one from the photo');
+      await page.screenshot({ path: `${OUT}/presets.png` });
+      await page.click('#undoBtn');
+      await idle(page);
+    }
+
+    // Keywords (LightCraft's): typed ones go on the photo, × takes one off, the Keyword List counts them
+    {
+      await page.evaluate(() => document.activeElement?.blur());
+      await page.keyboard.press('k');
+      await idle(page);
+      await page.fill('.lc-keyword-field', 'tree, autumn, sky');
+      await page.press('.lc-keyword-field', 'Enter');
+      await idle(page);
+      const kw = () => state(page, '(s) => s.meta.keywords');
+      check(['tree', 'autumn', 'sky'].every((k) => [].concat(kw).length >= 0) && (await kw()).length === 3, `keywords: typed ones go on the photo (${await kw()})`);
+      await page.click('.lc-chip[data-keyword="sky"] .lc-chip-x');
+      await idle(page);
+      check(!(await kw()).includes('sky') && (await kw()).length === 2, 'keywords: × takes one off');
+      await page.waitForSelector('.lc-keyword-row[data-keyword="tree"]', { timeout: 10_000 }).catch(() => {});
+      check((await page.locator('.lc-keyword-row[data-keyword="tree"] input').isChecked()), 'keywords: the Keyword List has them, checked on this photo');
+      const setKeys = await page.locator('.lc-set-key:not([disabled])').count();
+      check(setKeys >= 2, `keywords: the Keyword Set holds the recent ones (${setKeys})`);
+      await page.screenshot({ path: `${OUT}/keywords.png` });
+    }
+
+    // Info (LightCraft's): the camera card, the rating and colour label, the IPTC fields, All Metadata…
+    {
+      await page.evaluate(() => document.activeElement?.blur());
+      await page.keyboard.press('i');
+      await idle(page);
+      check(await page.locator('.lc-camera-card').isVisible(), 'info: I opens Info, with the camera card');
+      await page.fill('[data-meta="title"]', 'Ginkgo');
+      await page.press('[data-meta="title"]', 'Enter');
+      await idle(page);
+      await page.click('.lc-star[data-rating="3"]');
+      await idle(page);
+      await page.click('.lc-label[data-label="red"]');
+      await idle(page);
+      const m = await state(page, '(s) => s.meta');
+      check(m.title === 'Ginkgo' && m.rating === 3 && m.label === 'red', `info: title, rating and colour label are set (${m.title}, ${m.rating}, ${m.label})`);
+      await page.getByRole('button', { name: 'All Metadata…', exact: true }).click();
+      await page.waitForSelector('.lc-meta-dialog', { timeout: 10_000 });
+      check(await page.locator('.lc-meta-dialog').isVisible(), 'info: All Metadata… lists the file’s tags');
+      await page.screenshot({ path: `${OUT}/info.png` });
+      await page.click('.lc-meta-dialog button[value=done]');
+      await page.click('.strip-btn[data-panel=edit]');
       await idle(page);
     }
 
@@ -719,6 +807,15 @@ try {
     check(await page.locator('#filmstrip').isVisible(), 'and shows it again');
     await page.screenshot({ path: `${OUT}/filmstrip.png` });
 
+    // closing: × on a photo of the filmstrip, or the top bar's × for the photo shown (another is then shown)
+    await page.hover(`.film-item:has(.film-cell[data-id="${ids[2]}"])`);
+    await page.click(`.film-item:has(.film-cell[data-id="${ids[2]}"]) .film-close`);
+    await idle(page);
+    check(await state(page, `(s) => s.film.length === 2 && !s.film.some((c) => c.id === ${ids[2]}) && s.photo.id === ${ids[1]}`), 'closing: × takes a photo out of the filmstrip');
+    await page.click('#closeBtn');
+    await idle(page);
+    check(await state(page, `(s) => s.film.length === 1 && s.photo.id === ${ids[0]}`) && (await page.locator('.film-cell').count()) === 1, 'closing the photo shown shows another');
+
     // a version, then a new visit: the same file brings back its edit, history and version
     await page.click(`.film-cell[data-id="${ids[0]}"]`);
     await idle(page);
@@ -738,6 +835,10 @@ try {
     check(await state(page, '(s) => s.history.history.includes("Exposure") && s.history.versions.some((v) => v.name === "Look A") && !s.tools.canUndo'), 'with its history and its version (Undo starts fresh)');
     const sizes = await page.evaluate(() => window.photoGrading.engine.storage);
     check(sizes.stored && sizes.compressed * 2 < sizes.bytes, `stored compressed: ${sizes.compressed} bytes of ${sizes.bytes}`);
+    // the last photo closed: the start screen (its edit stays in the library: 3 photos stored)
+    await page.click('#closeBtn');
+    await idle(page);
+    check((await page.locator('#empty').isVisible()) && (await state(page, '(s) => !s?.photo')) && (await page.evaluate(() => window.photoGrading.engine.storage.photos)) === 3, 'closing the last photo goes back to the start screen, its edit kept');
     check(errors.length === 0, `several photos: no console errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
     await ctx.close();
   }
@@ -897,6 +998,21 @@ try {
     await page.tap('[data-crop=done]');
     await idle(page);
     check(await page.locator('.lc-cats').isVisible(), 'phone: Done goes back to Edit');
+    // Presets, Keywords and Info are in the tools along the bottom too
+    await page.tap('.strip-btn[data-panel=presets]');
+    await idle(page);
+    const presetSteps = await state(page, '(s) => s.history.history.length');
+    await page.tap('.lc-preset >> nth=0 >> .lc-preset-pick');
+    await idle(page);
+    check(await state(page, `(s) => s.history.history.length === ${presetSteps + 1} && /^Preset/.test(s.history.history.at(-1))`), 'phone: a tap on a preset applies it');
+    await page.screenshot({ path: `${OUT}/phone-presets.png` });
+    await page.click('#undoBtn');
+    await idle(page);
+    await page.tap('.strip-btn[data-panel=info]');
+    await idle(page);
+    check(await page.locator('.lc-camera-card').isVisible(), 'phone: Info opens');
+    await page.tap('.strip-btn[data-panel=edit]');
+    await idle(page);
     // Show Original on a phone: a tap shows it, the next tap the edit again; an edit meanwhile too
     await page.tap('#topOriginalBtn');
     await idle(page);
@@ -966,7 +1082,7 @@ try {
     // what the desktop's bar under the photo holds, in the top bar's More menu
     await page.tap('#moreBtn');
     const more = await page.locator('.lc-menu-item').evaluateAll((b) => b.map((x) => x.dataset.value));
-    check(['layout:split', 'copy', 'paste', 'copyChoose', 'filmstrip', 'fullscreen'].every((v) => more.includes(v)), 'phone: the More menu has Before/After, copy and paste, the filmstrip and full screen');
+    check(['layout:split', 'copy', 'paste', 'copyChoose', 'filmstrip', 'fullscreen', 'close'].every((v) => more.includes(v)), 'phone: the More menu has Before/After, copy and paste, the filmstrip, full screen and Close');
     await page.screenshot({ path: `${OUT}/phone-more.png` });
     await page.tap('.lc-menu-item[data-value=fullscreen]');
     await idle(page);

@@ -62,6 +62,9 @@ pub fn new_session(originals: &Originals) -> Session {
     }));
     let o = originals.clone();
     s.media.file_probe = Some(Arc::new(move |path: &str| lightcraft_engine::files::probe_bytes(path, &bytes_of(&o, path)?)));
+    // the file's bytes for whatever reads them whole (All Metadata)
+    let o = originals.clone();
+    s.media.file_bytes = Some(Arc::new(move |path: &str| bytes_of(&o, path).map(|b| b.as_ref().clone())));
     let o = originals.clone();
     s.media.preview_loader =
         Some(Arc::new(move |path: &str, max_edge: usize| lightcraft_engine::files::embedded_preview_srgb(&bytes_of(&o, path).ok()?, max_edge)));
@@ -161,6 +164,14 @@ pub fn film_cell(s: &Session, id: PhotoId) -> Value {
     match s.catalog.photo(id) {
         Some(p) => json!({"id": id.0, "name": p.file_name, "edited": !p.history.is_empty()}),
         None => Value::Null,
+    }
+}
+
+/// Where photo `id`'s file is (the key of its bytes in the originals).
+pub fn file_path(s: &Session, id: PhotoId) -> Option<String> {
+    match &s.catalog.photo(id)?.source {
+        lightcraft_engine::catalog::Source::File { path } => Some(path.clone()),
+        _ => None,
     }
 }
 
@@ -342,30 +353,99 @@ pub fn wb_modes_json() -> Vec<Value> {
     WbMode::ALL.iter().filter(|m| **m != WbMode::Custom).map(|m| json!({"id": m, "label": m.label()})).collect()
 }
 
-/// Photo `id`'s settings with profile `profile` instead of its own, at 100 % unless it is the
-/// applied one, as LightCraft's profile browser shows a profile (`with_profile_id` in
-/// panels/profiles.rs).
-fn with_profile(s: &Session, id: PhotoId, profile: &str) -> Result<lightcraft_engine::develop::DevelopSettings, String> {
-    if lightcraft_engine::presets::profile(profile).is_none() {
-        return Err(format!("no profile {profile}"));
-    }
-    let mut d = (*s.develop_of(id).ok_or("no such photo")?).clone();
-    if d.profile.id != profile {
-        d.profile.id = profile.to_string();
-        d.profile.amount = 100.0;
-    }
-    Ok(d)
+/// A look to show the photo with, nothing committed: a profile (LightCraft's profile browser) or
+/// a preset (its Presets panel), for the hover preview and the browsers' thumbnails.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Look {
+    Profile(String),
+    Preset(String),
 }
 
-/// A thumbnail of photo `id` with profile `profile` instead of its own, `edge` pixels on its long
-/// side: a cell of the profile browser (`Session::variant_job`, cached under the settings).
-pub fn profile_thumbnail(s: &mut Session, id: PhotoId, profile: &str, edge: usize) -> Result<View, String> {
-    let settings = with_profile(s, id, profile)?;
+impl Look {
+    /// `{profile: id}` or `{preset: id}`.
+    pub fn from_json(v: &Value) -> Option<Look> {
+        let s = |k: &str| v.get(k).and_then(Value::as_str).map(str::to_string);
+        s("profile").map(Look::Profile).or_else(|| s("preset").map(Look::Preset))
+    }
+}
+
+/// Photo `id`'s settings with `look`: a profile in place of its own, at 100 % unless it is the
+/// applied one (`with_profile_id` in panels/profiles.rs); a preset applied at 100 % as
+/// `preset.apply` would (`Session::preset_applied`, as panels/presets.rs previews it).
+fn look_settings(s: &Session, id: PhotoId, look: &Look) -> Result<lightcraft_engine::develop::DevelopSettings, String> {
+    match look {
+        Look::Profile(profile) => {
+            if lightcraft_engine::presets::profile(profile).is_none() {
+                return Err(format!("no profile {profile}"));
+            }
+            let mut d = (*s.develop_of(id).ok_or("no such photo")?).clone();
+            if d.profile.id != *profile {
+                d.profile.id.clone_from(profile);
+                d.profile.amount = 100.0;
+            }
+            Ok(d)
+        }
+        Look::Preset(preset) => {
+            let p = s.presets.iter().find(|p| p.id == *preset).ok_or_else(|| format!("no preset {preset}"))?.clone();
+            s.preset_applied(id, &p, 1.0).ok_or_else(|| "no such photo".into())
+        }
+    }
+}
+
+/// A thumbnail of photo `id` with `look`, `edge` pixels on its long side: a cell of the profile
+/// browser or a row of the Presets panel (`Session::variant_job`, cached under the settings).
+pub fn look_thumbnail(s: &mut Session, id: PhotoId, look: &Look, edge: usize) -> Result<View, String> {
+    let settings = look_settings(s, id, look)?;
     let job = s.variant_job(id, &settings, edge).ok_or("no such photo")?;
     let result = job.run();
     s.accept(&result);
     let img = result.rendered?.image;
     Ok(View { width: img.width, height: img.height, pixels: img.data.into_flattened(), map: json!({}) })
+}
+
+/// The presets (built-in and the library's own), as `[{id, name, group, favorite, builtin}]`, in
+/// LightCraft's order.
+pub fn presets_json(s: &Session) -> Vec<Value> {
+    s.presets.iter().map(|p| json!({"id": p.id, "name": p.name, "group": p.group, "favorite": p.favorite, "builtin": p.builtin})).collect()
+}
+
+/// What the Info and Keywords panels show of photo `id` (LightCraft's right/info.rs and
+/// keywording.rs): the camera card, rating, colour label, the IPTC fields `photo.setMeta` edits
+/// (under its names), the capture time and the keywords.
+pub fn photo_meta(s: &Session, id: PhotoId) -> Value {
+    let Some(p) = s.catalog.photo(id) else { return Value::Null };
+    let m = &p.meta;
+    json!({
+        "camera": m.camera,
+        "lens": m.lens,
+        "focal": m.focal_mm,
+        "aperture": m.aperture,
+        "shutter": m.shutter,
+        "iso": m.iso,
+        "width": p.width,
+        "height": p.height,
+        "fileSize": p.file_size,
+        "format": p.format,
+        "fileName": p.file_name,
+        "captured": p.captured,
+        "rating": p.rating,
+        "label": p.label.map(|l| format!("{l:?}").to_lowercase()),
+        "title": m.title,
+        "caption": m.caption,
+        "altText": m.alt_text,
+        "extendedDescription": m.extended_description,
+        "copyright": m.copyright,
+        "copyrightStatus": m.copyright_status.id(),
+        "usageTerms": m.usage_terms,
+        "copyrightUrl": m.copyright_url,
+        "creator": m.creator,
+        "location": m.location,
+        "city": m.city,
+        "state": m.state,
+        "country": m.country,
+        "gps": m.gps.map(|(la, lo)| [la, lo]),
+        "keywords": m.keywords,
+    })
 }
 
 /// The built-in profiles (looks), as `[{id, name, group}]`.
@@ -397,9 +477,9 @@ pub struct ViewRequest {
     pub overlay: Overlay,
     /// Also sample the lens / perspective warp ([`warp_grid`]), for drawing masks.
     pub warp_grid: bool,
-    /// The photo with this profile instead of its own, nothing committed: the profile browser's
-    /// preview while a profile is hovered (LightCraft's `request_hover` in panels/detail.rs).
-    pub profile: Option<String>,
+    /// The photo with this look (a profile or a preset), nothing committed: the hover preview of
+    /// the profile browser and the Presets panel (LightCraft's `request_hover` in panels/detail.rs).
+    pub look: Option<Look>,
 }
 
 impl ViewRequest {
@@ -414,7 +494,7 @@ impl ViewRequest {
             apply_crop: b("applyCrop", true),
             overlay: v.get("overlay").map(overlay_from_json).unwrap_or_default(),
             warp_grid: b("warpGrid", false),
-            profile: v.get("profile").and_then(Value::as_str).map(str::to_string),
+            look: Look::from_json(v),
         }
     }
 }
@@ -459,9 +539,9 @@ pub struct View {
 /// Render photo `id` as `req` asks. `stages` keeps the intermediate results of this view, so a
 /// slider drag only redoes what the changed setting feeds.
 pub fn render_view(s: &mut Session, id: PhotoId, req: &ViewRequest, stages: &Arc<StageCache>) -> Result<View, String> {
-    let job = match req.profile.as_deref() {
-        Some(profile) if !req.before => {
-            let settings = with_profile(s, id, profile)?;
+    let job = match &req.look {
+        Some(look) if !req.before => {
+            let settings = look_settings(s, id, look)?;
             s.preview_job(id, req.w, req.h, req.apply_crop, &settings)
         }
         _ if req.before => s.render_job(id, req.w, req.h, true, req.apply_crop),

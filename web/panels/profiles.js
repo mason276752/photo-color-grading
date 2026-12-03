@@ -11,13 +11,15 @@ import { controlSlider } from './common.js';
 // Long edge of a thumbnail, at most (`THUMB_EDGE`).
 const THUMB_EDGE = 256;
 // A mouse that can rest on a cell (no hover on a touch screen: a tap applies).
-const canHover = () => matchMedia('(hover: hover) and (pointer: fine)').matches;
+export const canHover = () => matchMedia('(hover: hover) and (pointer: fine)').matches;
 
-// The thumbnails: rendered a few per batch by the editor, again when the edit (anything but the
-// profile itself) changes; kept per profile with the edit they show.
+// The thumbnails of a browser of looks (`kind`: profiles, or the Presets panel's presets):
+// rendered a few per batch by the editor, again when the edit they start from changes; kept per
+// look with the edit they show.
 export class ProfileThumbs {
-  constructor(app) {
+  constructor(app, kind = 'profile') {
     this.app = app;
+    this.kind = kind;
     this.cache = new Map(); // profile → {stamp, width, height, pixels}
     this.canvases = new Map(); // profile → the canvas showing it
     this.wanted = [];
@@ -25,10 +27,11 @@ export class ProfileThumbs {
     this.timer = 0;
   }
 
-  // What the thumbnails depend on: the photo and its edit, its profile left out.
+  // What the thumbnails depend on: the photo and its edit (a profile's, all but the profile itself).
   stamp() {
     const s = this.app.state;
     if (!s?.photo) return '';
+    if (this.kind !== 'profile') return JSON.stringify([s.photo.id, s.settings]);
     const { profile, ...rest } = s.settings || {};
     return JSON.stringify([s.photo.id, rest]);
   }
@@ -56,7 +59,7 @@ export class ProfileThumbs {
     const stamp = this.stamp();
     return this.wanted.splice(0, 3).map((id) => {
       this.asked.set(id, stamp);
-      return { key: `variant:${id}`, variant: id, edge: this.edge };
+      return { key: `variant:${this.kind}:${id}`, variant: { [this.kind]: id }, edge: this.edge };
     });
   }
 
@@ -65,7 +68,7 @@ export class ProfileThumbs {
   }
 
   onFrame(f) {
-    const id = f.key.slice('variant:'.length);
+    const id = f.key.slice(`variant:${this.kind}:`.length);
     this.cache.set(id, { stamp: this.asked.get(id), width: f.width, height: f.height, pixels: f.pixels });
     this.asked.delete(id);
     const c = this.canvases.get(id);
@@ -141,17 +144,17 @@ export function render(app, root, { columns = 2, back = null } = {}) {
       cell.append(canvas, el('span', 'lc-profile-name', t(p.name)));
       // resting on a profile shows the photo with it; on the applied one, the photo as it is
       cell.addEventListener('pointerenter', (e) => {
-        if (e.pointerType === 'mouse' && canHover()) app.hoverProfile(cell.dataset.profile === app.state.settings.profile?.id ? null : p.id, t(p.name));
+        if (e.pointerType === 'mouse' && canHover()) app.hoverLook(cell.dataset.profile === app.state.settings.profile?.id ? null : { profile: p.id }, `${t('Profile:')}${t(p.name)}`);
       });
       cell.addEventListener('click', () => {
-        app.hoverProfile(null);
+        app.hoverLook(null);
         if (p.id !== (app.state.settings.profile?.id || 'lc.color')) app.run('develop.profile', { id: p.id, amount: 100 });
       });
       grid.append(cell);
       cells.push([p.id, canvas]);
     }
     // (the last profile rested on stays on show while the mouse is among them)
-    grid.addEventListener('pointerleave', () => app.hoverProfile(null));
+    grid.addEventListener('pointerleave', () => app.hoverLook(null));
     root.append(grid);
   }
   // (long enough that a portrait photo still covers a landscape cell)

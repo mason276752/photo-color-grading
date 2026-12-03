@@ -5,6 +5,7 @@
 // removes); and Copy / Paste Edit Settings, which pastes to every selected photo, with
 // Copy Settings… to choose what is copied.
 
+import { svg } from './icons.js';
 import { el } from './widgets.js';
 
 const THUMB = 192;
@@ -67,10 +68,10 @@ export class Film {
     this.root.hidden = !this.app.ui.filmstrip || film.length < (this.app.compact ? 2 : 1);
     const ids = film.map((c) => c.id);
     if (ids.join() !== this.order.join()) {
-      for (const [id, c] of this.cells) if (!ids.includes(id)) c.cell.remove(), this.cells.delete(id);
+      for (const [id, c] of this.cells) if (!ids.includes(id)) c.item.remove(), this.cells.delete(id);
       for (const cellInfo of film) {
         if (!this.cells.has(cellInfo.id)) this.cells.set(cellInfo.id, this.cell(cellInfo));
-        this.root.append(this.cells.get(cellInfo.id).cell);
+        this.root.append(this.cells.get(cellInfo.id).item);
       }
       this.want(ids.filter((id) => !this.order.includes(id)));
       this.order = ids;
@@ -106,6 +107,18 @@ export class Film {
     const badge = el('span', 'film-badge');
     badge.title = this.app.t('Edited');
     cell.append(frame, el('span', 'film-name', filmLabel(info.name)), badge);
+    // × closes the photo (the selection, when this one is in a selection of several)
+    const item = el('div', 'film-item');
+    const close = el('button', 'film-close');
+    close.type = 'button';
+    close.setAttribute('aria-label', `${this.app.t('Close')} ${info.name}`);
+    close.title = this.app.t('Close');
+    close.innerHTML = svg('close', 12);
+    close.addEventListener('click', () => {
+      const sel = this.app.state?.tools?.selected || [];
+      this.app.closePhotos(sel.length > 1 && sel.includes(info.id) ? sel : [info.id]);
+    });
+    item.append(cell, close);
     let pressTimer = 0;
     let longPressed = false;
     cell.addEventListener('pointerdown', (e) => {
@@ -125,7 +138,7 @@ export class Film {
       else if (e.shiftKey) this.select(info.id, 'range');
       else this.select(info.id, 'replace');
     });
-    return { cell, canvas, badge };
+    return { item, cell, canvas, badge };
   }
 
   select(id, mode) {

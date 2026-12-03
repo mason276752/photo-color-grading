@@ -71,9 +71,9 @@ export class Stage {
       const w = Math.max(16, Math.min(MAX_SIDE, Math.round(b.w * dpr * k)));
       const h = Math.max(16, Math.min(MAX_SIDE, Math.round(b.h * dpr * k)));
       const v = { key, w, h, before: key === 'before', applyCrop };
-      if (key === 'after' && this.app.hoveredProfile) {
-        // a profile the mouse rests on in the profile browser: the photo with it, nothing committed
-        v.profile = this.app.hoveredProfile;
+      if (key === 'after' && this.app.hoveredLook) {
+        // a profile or preset the mouse rests on: the photo with it, nothing committed
+        Object.assign(v, this.app.hoveredLook);
       } else if (key === 'after') {
         const o = this.app.overlayFor();
         if (o) v.overlay = o;

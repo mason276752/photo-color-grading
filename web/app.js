@@ -16,6 +16,9 @@ import * as Remove from './panels/remove.js';
 import * as Masking from './panels/masking.js';
 import * as RedEye from './panels/redeye.js';
 import * as History from './panels/history.js';
+import * as Presets from './panels/presets.js';
+import * as Keywords from './panels/keywords.js';
+import * as Info from './panels/info.js';
 import { ProfileThumbs } from './panels/profiles.js';
 
 const $ = (id) => document.getElementById(id);
@@ -31,8 +34,12 @@ const PANELS = {
   redeye: { icon: 'eye', tip: 'Red Eye', module: RedEye, render: RedEye.render },
   versions: { icon: 'versions', tip: 'Versions', shortcut: 'versions', module: History, render: History.renderVersions },
   history: { icon: 'clock', tip: 'History', module: History, render: History.renderHistory },
+  presets: { icon: 'presets', tip: 'Presets', shortcut: 'presets', module: Presets, render: Presets.render },
+  keywords: { icon: 'tag', tip: 'Keywords', shortcut: 'keywords', module: Keywords, render: Keywords.render },
+  info: { icon: 'info', tip: 'Info', shortcut: 'info', module: Info, render: Info.render },
 };
-const STRIP = [['edit'], ['crop', 'remove', 'masking', 'redeye'], ['versions', 'history']];
+// (as LightCraft's strip: Presets and Edit, the tools, Versions and History; Keywords and Info at its foot)
+const STRIP = [['presets', 'edit'], ['crop', 'remove', 'masking', 'redeye'], ['versions', 'history'], ['keywords', 'info']];
 // The panels that are tools, taking the panel's place while in use (`RightPanel::is_tool`).
 const TOOLS = ['crop', 'remove', 'masking', 'redeye'];
 // Expand's Transform Scale: the photo at half its frame, so the crop can take in as much again.
@@ -251,16 +258,16 @@ const app = {
     this.toolReturn = null;
     this.setUi({ panel: to, tool: '' });
   },
-  // The profile the mouse rests on in the profile browser: the photo shows with it, nothing
-  // committed, its name over the photo (LightCraft's hover preview); `null`: the photo as it is.
-  hoveredProfile: null,
-  hoverProfile(id, label = '') {
-    if (id === this.hoveredProfile) return;
-    this.hoveredProfile = id;
+  // The look the mouse rests on in the profile browser or the Presets panel (`{profile}` or
+  // `{preset}`): the photo shows with it, nothing committed, `label` over the photo (LightCraft's
+  // hover preview); `null`: the photo as it is.
+  hoveredLook: null,
+  hoverLook(look, label = '') {
+    if (JSON.stringify(look) === JSON.stringify(this.hoveredLook)) return;
+    this.hoveredLook = look;
     const badge = $('hoverBadge');
-    const lead = t('Profile:');
-    badge.textContent = id ? `${lead}${/[：:]$/.test(lead) && !/：$/.test(lead) ? ' ' : ''}${label}` : '';
-    badge.hidden = !id;
+    badge.textContent = look ? label.replace(/:(?=\S)/, ': ') : '';
+    badge.hidden = !look;
     this.engine.invalidate();
   },
   // Expand (the crop tool's): the photo shown smaller in its frame, with LightCraft's Transform
@@ -284,6 +291,19 @@ const app = {
     this.run('develop.set', { control: 'geometry.scale', value: on ? EXPAND_SCALE : 100 });
     this.run('crop.set', { rect: [r.x0, r.y0, r.x1, r.y1].map(map) });
     this.end();
+  },
+  // Close photos (`ids`, else the one shown): they leave the filmstrip and memory; their edits stay
+  // in the library, so opening the file again brings the photo back as it was left. With none
+  // left, the start screen.
+  closePhotos(ids) {
+    const list = ids?.length ? ids : this.state?.photo ? [this.state.photo.id] : [];
+    if (!list.length) return;
+    visitFiles = visitFiles.filter((v) => !list.includes(v.id));
+    this.run('host.close', { ids: list }).then(() => {
+      this.stage.resetZoom();
+      this.stage.relayout();
+      if (!this.state?.photo) $('empty').hidden = false;
+    });
   },
   // Cancel (phones' crop): the steps made since the crop opened are undone, and it closes.
   cancelCrop() {
@@ -380,7 +400,7 @@ function saveUi() {
 
 let shownKey = null;
 function renderPanel(force = false) {
-  if (force && app.hoveredProfile) app.hoverProfile(null);
+  if (force && app.hoveredLook) app.hoverLook(null);
   const body = $('panelBody');
   const foot = $('panelFoot');
   const s = app.state;
@@ -448,7 +468,9 @@ function renderStrip() {
   strip.replaceChildren();
   const has = !!app.state?.photo;
   STRIP.forEach((group, gi) => {
-    if (gi) strip.append(el('span', 'strip-sep'));
+    // (Keywords and Info at the strip's foot on a desktop, as LightCraft has them)
+    if (gi === STRIP.length - 1) strip.append(el('span', 'strip-foot'));
+    else if (gi) strip.append(el('span', 'strip-sep'));
     for (const id of group) {
       const p = PANELS[id];
       const b = el('button', 'strip-btn');
@@ -472,6 +494,7 @@ function renderBars() {
   const s = app.state;
   const has = !!s?.photo;
   $('fileName').textContent = has ? s.photo.name : '';
+  $('closeBtn').hidden = !has;
   $('undoBtn').disabled = !has || !s.tools?.canUndo;
   $('redoBtn').disabled = !has || !s.tools?.canRedo;
   $('exportBtn').disabled = !has;
@@ -562,6 +585,8 @@ function buildBars() {
       { divider: true },
       ['filmstrip', t('Filmstrip'), !many],
       ['fullscreen', t('Full Screen Preview')],
+      { divider: true },
+      ['close', t('Close')],
     ];
     const on = [`layout:${app.ui.beforeAfter}`, ...(app.ui.filmstrip && many ? ['filmstrip'] : [])];
     openMenu($('moreBtn'), items, on, (v) => {
@@ -571,9 +596,17 @@ function buildBars() {
       else if (v === 'copyChoose') app.copySettings();
       else if (v === 'filmstrip') app.setUi({ filmstrip: !app.ui.filmstrip });
       else if (v === 'fullscreen') app.setFullscreen(true);
+      else if (v === 'close') app.closePhotos(null);
     });
   });
   setTip($('openBtn'), t('Open'), app.keysOf('open'));
+  // closing the photo (the selection, when several are selected)
+  $('closeBtn').innerHTML = svg('close', 14);
+  setTip($('closeBtn'), t('Close'), null, { name: true });
+  $('closeBtn').addEventListener('click', () => {
+    const sel = app.state?.tools?.selected || [];
+    app.closePhotos(sel.length > 1 ? sel : null);
+  });
   setTip($('undoBtn'), t('Undo'), app.keysOf('undo'), { name: true });
   setTip($('redoBtn'), t('Redo'), app.keysOf('redo'), { name: true });
   setTip($('originalBtn'), t('Show Original'), app.keysOf('showOriginal'));
@@ -693,7 +726,11 @@ async function openFiles(files, { browser = false } = {}) {
   try {
     const list = await Promise.all(files.map(async (f) => ({ name: f.name, bytes: await f.arrayBuffer() })));
     const r = await app.engine.open(list, { browser });
-    for (const f of files) if (!visitFiles.includes(f)) visitFiles.push(f);
+    // (each file with the photo it became: a closed photo isn't opened again after a crash)
+    for (const { index, id } of r.opened || []) {
+      visitFiles = visitFiles.filter((v) => v.id !== id);
+      visitFiles.push({ file: files[index], id });
+    }
     app.stage.resetZoom();
     applyState(r.state);
     $('empty').hidden = true;
@@ -982,6 +1019,9 @@ const SHORTCUTS = {
   remove: ['H', editing, togglePanel('remove')],
   masking: ['M', editing, togglePanel('masking')],
   versions: ['Shift+V', editing, togglePanel('versions')],
+  presets: ['Shift+P', editing, togglePanel('presets')],
+  keywords: ['K', editing, togglePanel('keywords')],
+  info: ['I', editing, togglePanel('info')],
   auto: ['Shift+A', editing, () => app.autoSettings()],
   bw: ['V', editing, () => app.run('develop.treatment', {})],
   reset: ['Cmd+Shift+R', editing, () => app.run('develop.reset', {})],
@@ -1108,16 +1148,18 @@ async function start() {
   app.tools = new Tools(app);
   app.stage = new Stage(app, $('stage'));
   app.film = new Film(app);
-  app.profiles = new ProfileThumbs(app);
+  app.profiles = new ProfileThumbs(app, 'profile');
+  app.presetThumbs = new ProfileThumbs(app, 'preset');
   wireCopyPaste(app);
   app.engine = new Engine({
     build: BUILD,
-    views: () => [...app.stage.views(), ...app.film.views(), ...app.profiles.views()],
+    views: () => [...app.stage.views(), ...app.film.views(), ...app.profiles.views(), ...app.presetThumbs.views()],
     onState: (s) => applyState(s),
     onFrames: (frames) => {
       const thumbs = frames.filter((f) => f.key.startsWith('thumb:'));
       thumbs.forEach((f) => app.film.onFrame(f));
-      frames.filter((f) => f.key.startsWith('variant:')).forEach((f) => app.profiles.onFrame(f));
+      frames.filter((f) => f.key.startsWith('variant:profile:')).forEach((f) => app.profiles.onFrame(f));
+      frames.filter((f) => f.key.startsWith('variant:preset:')).forEach((f) => app.presetThumbs.onFrame(f));
       const views = frames.filter((f) => !f.key.startsWith('thumb:') && !f.key.startsWith('variant:'));
       if (views.length) app.stage.onFrames(views);
       renderBars();
@@ -1129,8 +1171,8 @@ async function start() {
       await app.engine.start();
       // reopen this visit's photos once (a decoder that took the editor down: with the browser's
       // decoder); photos that take it down again stay closed
-      const again = visitFiles.filter((f) => !crashedOn.has(f));
-      visitFiles.forEach((f) => crashedOn.add(f));
+      const again = visitFiles.map((v) => v.file).filter((f) => !crashedOn.has(f));
+      visitFiles.forEach((v) => crashedOn.add(v.file));
       visitFiles = [];
       app.film.order = [];
       if (again.length) openFiles(again, { browser: /during open/.test(String(msg)) });
@@ -1148,7 +1190,7 @@ async function start() {
   try {
     app.catalog = await app.engine.start();
     for (const c of [...app.catalog.controls, ...app.catalog.indexed]) app.specs.set(c.id, c);
-    app.engine.more = () => app.film.more() || app.profiles.more();
+    app.engine.more = () => app.film.more() || app.profiles.more() || app.presetThumbs.more();
     // everything LightCraft imports (its own list), AVIF through the browser's decoder, and image/*
     // so phones offer their photo library
     $('fileInput').accept = ['image/*', 'image/heic', 'image/heif', 'image/avif', app.catalog.accept, '.avif', '.AVIF'].filter(Boolean).join(',');

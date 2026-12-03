@@ -313,6 +313,107 @@ fn expand_makes_the_room_around_the_photo_transparent() {
     assert!(f.map.get("expanded").is_none() && f.pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255));
 }
 
+/// LightCraft's Presets panel: its presets in the state, a preset's look previewed and as a
+/// thumbnail without committing it, applied; the library's own created, starred and deleted.
+#[test]
+fn presets_preview_apply_and_the_librarys_own() {
+    let mut h = open();
+    let state = h.state();
+    let presets = state["presets"].as_array().expect("presets").clone();
+    assert!(presets.iter().any(|p| p["builtin"] == true), "built-in presets: {}", presets.len());
+    // one that changes this photo's look
+    let plain = means(&mut h, view());
+    let look = presets
+        .iter()
+        .filter_map(|p| p["id"].as_str())
+        .find(|id| {
+            let m = means(&mut h, json!({"w": 96, "h": 96, "preset": id}));
+            (0..3).map(|c| (m[c] - plain[c]).abs()).sum::<f64>() > 3.0
+        })
+        .expect("a preset that changes the photo")
+        .to_string();
+    let before = h.state()["settings"].clone();
+    assert!(h.render(&json!({"variant": {"preset": look}, "edge": 48})).is_ok(), "a preset thumbnail");
+    assert_eq!(h.state()["settings"], before, "previews commit nothing");
+    run(&mut h, "preset.apply", json!({"id": look, "amount": 100}));
+    let s = h.state();
+    assert_ne!(s["settings"], before, "applied");
+    assert!(s["history"]["history"].as_array().unwrap().iter().any(|l| l.as_str().is_some_and(|l| l.starts_with("Preset"))), "one undo step");
+    // the library's own: created from this photo's settings, starred, renamed, deleted
+    run(&mut h, "preset.create", json!({"name": "Mine", "group": "User Presets"}));
+    let mine = h.state()["presets"].as_array().unwrap().iter().find(|p| p["name"] == "Mine").cloned().expect("created");
+    assert_eq!((mine["builtin"].as_bool(), mine["group"].as_str()), (Some(false), Some("User Presets")));
+    let id = mine["id"].as_str().unwrap().to_string();
+    run(&mut h, "preset.favorite", json!({"id": id}));
+    run(&mut h, "preset.rename", json!({"id": id, "name": "Mine 2"}));
+    let p = h.state()["presets"].as_array().unwrap().iter().find(|p| p["id"] == id.as_str()).cloned().unwrap();
+    assert_eq!((p["favorite"].as_bool(), p["name"].as_str()), (Some(true), Some("Mine 2")));
+    run(&mut h, "preset.delete", json!({"id": id}));
+    assert!(!h.state()["presets"].as_array().unwrap().iter().any(|p| p["id"] == id.as_str()), "deleted");
+}
+
+/// LightCraft's Info and Keywords: the IPTC fields, rating, colour label and keywords go through
+/// `photo.setMeta` / `photo.rate` / `photo.label`, and come back with the stored library.
+#[test]
+fn info_and_keywords_are_kept_with_the_library() {
+    let mut stored = std::collections::BTreeMap::new();
+    let png = gradient_png(96, 64);
+    {
+        let (mut h, _) = Host::with_library(&[]);
+        h.open("a.png", png.clone()).unwrap();
+        let id = h.state()["photo"]["id"].clone();
+        run(&mut h, "photo.setMeta", json!({"ids": [id], "title": "Ginkgo", "caption": "Autumn", "city": "Tokyo", "gps": "35.68, 139.76"}));
+        run(&mut h, "photo.setMeta", json!({"ids": [id], "addKeywords": ["tree", "autumn", "sky"]}));
+        run(&mut h, "photo.setMeta", json!({"ids": [id], "removeKeywords": ["sky"]}));
+        run(&mut h, "photo.rate", json!({"ids": [id], "rating": 4}));
+        run(&mut h, "photo.label", json!({"ids": [id], "label": "red"}));
+        run(&mut h, "preset.create", json!({"name": "Kept", "group": "User Presets"}));
+        let m = h.state()["meta"].clone();
+        assert_eq!(
+            (m["title"].as_str(), m["city"].as_str(), m["rating"].as_u64(), m["label"].as_str()),
+            (Some("Ginkgo"), Some("Tokyo"), Some(4), Some("red"))
+        );
+        let kws: Vec<&str> = m["keywords"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+        assert!(kws.contains(&"tree") && kws.contains(&"autumn") && !kws.contains(&"sky"), "{kws:?}");
+        let list = run(&mut h, "keyword.list", json!({}));
+        assert!(list.to_string().contains("tree"), "the keyword list: {list}");
+        assert!(run(&mut h, "keyword.suggest", json!({"ids": [id]})).is_array());
+        assert!(run(&mut h, "keyword.sets", json!({})).get("keywords").is_some());
+        let all = run(&mut h, "photo.allMetadata", json!({}));
+        assert!(all.get("exif").is_some(), "all metadata: {all}");
+        persist(&mut h, &mut stored);
+    }
+    let stored: Vec<(String, Vec<u8>)> = stored.into_iter().collect();
+    let (mut h, _) = Host::with_library(&stored);
+    let s = h.open("a.png", png).unwrap();
+    assert_eq!((s["meta"]["title"].as_str(), s["meta"]["rating"].as_u64()), (Some("Ginkgo"), Some(4)), "the fields come back");
+    assert!(s["presets"].as_array().unwrap().iter().any(|p| p["name"] == "Kept"), "the library's own preset comes back");
+}
+
+/// Closing photos: they leave the filmstrip (another is shown), their edits stay in the library.
+#[test]
+fn closed_photos_leave_the_filmstrip_and_come_back_as_left() {
+    let mut h = Host::new();
+    let (a, b) = (gradient_png(96, 64), gradient_png(64, 64));
+    h.open("a.png", a.clone()).unwrap();
+    let ida = h.state()["photo"]["id"].as_u64().unwrap();
+    run(&mut h, "develop.set", json!({"control": "light.exposure", "value": 1.0}));
+    h.open("b.png", b).unwrap();
+    let idb = h.state()["photo"]["id"].as_u64().unwrap();
+    assert_eq!(h.state()["film"].as_array().unwrap().len(), 2);
+    // the photo shown closes: the other one is shown
+    h.run("host.close", &json!({"ids": [idb]})).unwrap();
+    let s = h.state();
+    assert_eq!((s["photo"]["id"].as_u64(), s["film"].as_array().unwrap().len()), (Some(ida), 1));
+    assert!(h.run("host.show", &json!({"id": idb})).is_err(), "a closed photo isn't open");
+    // the last one closes: nothing shown
+    h.run("host.close", &json!({})).unwrap();
+    assert!(h.state()["photo"].is_null());
+    // opened again, as it was left
+    let s = h.open("a.png", a).unwrap();
+    assert_eq!(s["values"]["light.exposure"].as_f64(), Some(1.0));
+}
+
 #[test]
 fn export_encodes_the_edit() {
     let mut h = open();

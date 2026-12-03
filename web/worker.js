@@ -2,7 +2,7 @@
 // freeze scrolling or the sliders. Messages are handled one at a time, in order.
 //
 // In:  init | open {files: [{name, bytes}], browser?} | clearStorage | batch {seq, commands: [{id, params}], views: [request]} | export {options}
-// Out: ready {catalog, storage} | opened {state, decodedBy, failed, added, storage} | cleared | batch {seq, results, state, frames} | exported {bytes, fileName, mime}
+// Out: ready {catalog, storage} | opened {state, decodedBy, failed, added, opened: [{index, id}], storage} | cleared | batch {seq, results, state, frames} | exported {bytes, fileName, mime}
 //      | error {where, message} | crashed {message}
 
 // The module and its glue code are fetched with this script's version query, so a deploy never
@@ -37,9 +37,10 @@ async function handle(m) {
       // one or several files: each joins the filmstrip, the first that opens is shown
       doing = 'open';
       const added = [];
+      const opened = []; // which file became which photo
       const failed = [];
       const decodedBy = {};
-      for (const f of m.files) {
+      for (const [index, f] of m.files.entries()) {
         const bytes = new Uint8Array(f.bytes);
         let id = null;
         let refused = null;
@@ -64,11 +65,12 @@ async function handle(m) {
           }
         }
         added.push(id);
+        opened.push({ index, id });
       }
       if (!added.length) throw new Error(failed.map((f) => `${f.name}: ${f.message}`).join('; '));
       editor.run('host.show', JSON.stringify({ id: added[0] }));
       saveChanges();
-      self.postMessage({ type: 'opened', state: JSON.parse(editor.state()), decodedBy, failed, added, storage: storage() });
+      self.postMessage({ type: 'opened', state: JSON.parse(editor.state()), decodedBy, failed, added, opened, storage: storage() });
       return;
     }
     case 'clearStorage': {

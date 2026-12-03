@@ -47,6 +47,12 @@ const P = {
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M4.2 4.2l2.1 2.1M17.7 17.7l2.1 2.1M2 12h3M19 12h3M4.2 19.8l2.1-2.1M17.7 6.3l2.1-2.1"/>',
   more: '<circle cx="5" cy="12" r="1.5"/><circle cx="12" cy="12" r="1.5"/><circle cx="19" cy="12" r="1.5"/>',
+  // Presets, Keywords, Info (the tool strip), and stars (favourites, ratings)
+  presets: '<circle cx="9" cy="12" r="6"/><circle cx="15" cy="12" r="6"/>',
+  tag: '<path d="M3 12.2V4a1 1 0 0 1 1-1h8.2l8.4 8.4a1.5 1.5 0 0 1 0 2.1l-7.1 7.1a1.5 1.5 0 0 1-2.1 0z"/><circle cx="8" cy="8" r="1.6"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/>',
+  star: '<path d="m12 3.3 2.6 5.5 6 .8-4.4 4.1 1.1 6-5.3-2.9-5.3 2.9 1.1-6-4.4-4.1 6-.8z"/>',
+  starFilled: '<path d="m12 3.3 2.6 5.5 6 .8-4.4 4.1 1.1 6-5.3-2.9-5.3 2.9 1.1-6-4.4-4.1 6-.8z" fill="currentColor"/>',
   // the crop on phones: swap the ratio, the ratios, a social size, free
   rotateAspect: '<path d="M4 9V5h4M4 15v4h4M20 15v4h-4"/><path d="M13 5h4a3 3 0 0 1 3 3v2"/><path d="m22.5 8-2.5 2.5L17.5 8"/>',
   ratios: '<rect x="3" y="9" width="12" height="11" rx="1"/><path d="M7 9V5h13v11h-5"/>',
