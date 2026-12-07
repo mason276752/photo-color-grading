@@ -53,6 +53,8 @@ button, input, select { font: inherit; color: inherit; }
 }
 .topbar { min-height: 42px; padding-top: env(safe-area-inset-top); border-bottom: 1px solid var(--divider); }
 .bottombar { min-height: 38px; border-top: 1px solid var(--divider); }
+/* (a desktop's top bar spaces its buttons as one row: the phones' capsule is a box of its own) */
+.top-actions { display: contents; }
 .file-name { color: var(--text-label); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; max-width: 40vw; }
 .tb-btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px;
@@ -75,7 +77,7 @@ button, input, select { font: inherit; color: inherit; }
 
 /* ---------------------------------------------------------------- workspace */
 .workspace { flex: 1; display: flex; min-height: 0; }
-.stage-col { flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.stage-col { position: relative; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .stage { flex: 1; position: relative; overflow: hidden; background: var(--canvas); touch-action: none; min-height: 0; }
 .pane { position: absolute; overflow: hidden; }
 .pane canvas { position: absolute; image-rendering: auto; }
@@ -240,8 +242,8 @@ button, input, select { font: inherit; color: inherit; }
 }
 /* shut (the active tool's button again, F8, Shift+Tab): only the tool strip stays, the photo takes the room */
 body.panel-shut .panel { display: none; }
-.panel-grip { display: none; }
 .phone-only { display: none; }
+.stage-tabs:empty { display: none; }
 .lc-menu-sep { height: 1px; margin: 4px 0; background: var(--button-border); opacity: .6; }
 .panel-foot:empty { display: none; }
 
@@ -489,13 +491,10 @@ body.fullview .toast { bottom: calc(max(16px, env(safe-area-inset-bottom)) + 64p
      in a row along the bottom (as phone photo editors have them), the tools under that */
   .panel { width: auto; flex: 0 0 auto; height: auto; border-left: 0; border-top: 1px solid var(--divider); }
   .panel-tabs, .histogram, .lc-panel-header { display: none; }
-  .panel-body { flex: 0 0 auto; box-sizing: border-box; height: var(--sheet-h, clamp(160px, 27dvh, 290px)); padding-bottom: 12px; }
-  /* a bottom sheet's grab handle: dragged, the panel taller or lower; tapped, or dragged down, shut */
-  .panel-grip {
-    display: block; flex: 0 0 auto; position: relative; width: 100%; height: 22px; padding: 0;
-    border: 0; background: var(--chrome); cursor: ns-resize; touch-action: none;
-  }
-  .panel-grip::before { content: ""; position: absolute; left: 50%; top: 9px; width: 36px; height: 4px; margin-left: -18px; border-radius: 2px; background: var(--text-disabled); }
+  /* as tall as what it holds, up to a limit (then it scrolls): a category of two sliders leaves the
+     photo the rest, as the phone editors' panels do. Shut by the active tool again (or a category,
+     folded by itself again). */
+  .panel-body { flex: 0 0 auto; box-sizing: border-box; height: auto; max-height: clamp(160px, 27dvh, 290px); padding-bottom: 12px; }
   .panel-foot { flex: 0 0 auto; border-top: 1px solid var(--divider); }
   .lc-cats { position: relative; display: flex; align-items: center; gap: 2px; padding: 5px 6px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
   .lc-cats::-webkit-scrollbar { display: none; }
@@ -512,8 +511,16 @@ body.fullview .toast { bottom: calc(max(16px, env(safe-area-inset-bottom)) + 64p
   .lc-cat-sep { flex: 0 0 1px; height: 30px; margin: 0 4px; background: var(--button-border); }
   .lc-compact { padding-top: 4px; }
   /* the Edit category tapped again: folded away, the categories and tools stay */
-  body.sheet-folded .panel-body, body.sheet-folded .panel-grip { display: none; }
-  /* a category's tabs (Effects | Vignette | Grain…), centred while they fit */
+  body.sheet-folded .panel-body { display: none; }
+  /* a category's tabs (Effects | Vignette | Grain…), centred while they fit: on a band over the
+     photo's foot (#stageTabs), as the phone editors have them; the crop's in its panel */
+  .stage-tabs {
+    position: absolute; z-index: 4; left: 0; right: 0; bottom: 0; transition: opacity .2s;
+    background: rgba(18, 18, 18, .6); -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
+  }
+  .stage-tabs .lc-subtabs { padding: 2px 16px 0; }
+  .stage-tabs .lc-subtab { color: rgba(255, 255, 255, .62); }
+  .stage-tabs .lc-subtab[aria-selected="true"] { color: #fff; border-bottom-color: #fff; }
   .lc-subtabs { display: flex; gap: 22px; padding: 2px 16px 6px; overflow-x: auto; scrollbar-width: none; }
   .lc-subtabs::-webkit-scrollbar { display: none; }
   .lc-subtab:first-child { margin-left: auto; }
@@ -534,7 +541,7 @@ body.fullview .toast { bottom: calc(max(16px, env(safe-area-inset-bottom)) + 64p
   .lc-view-title { font-size: 15px; font-weight: 600; color: var(--text); }
   /* the crop, as phone editors lay it out: round buttons around the straighten dial, the ratios in
      a row, Cancel and Done in the tools' place */
-  body.crop-mode .strip, body.crop-mode .panel-grip { display: none; }
+  body.crop-mode .strip { display: none; }
   body.crop-mode .panel-body { height: auto; max-height: 46dvh; padding-bottom: 4px; }
   .lc-crop-tools { display: flex; align-items: center; gap: 8px; padding: 2px 14px 4px; }
   .lc-round { flex: 0 0 auto; width: 42px; height: 42px; border: 1px solid var(--button-border); border-radius: 50%; background: var(--button); }
@@ -562,7 +569,7 @@ body.fullview .toast { bottom: calc(max(16px, env(safe-area-inset-bottom)) + 64p
   body:not(.fullview) .toast { top: calc(env(safe-area-inset-top) + 56px); bottom: auto; transform: translate(-50%, -20px); }
   body:not(.fullview) .toast.show { transform: translate(-50%, 0); }
   /* the curve no taller than the panel */
-  .lc-compact .lc-curve canvas { max-width: min(100%, var(--sheet-h, 26dvh)); margin: 0 auto; }
+  .lc-compact .lc-curve canvas { max-width: min(100%, 26dvh); margin: 0 auto; }
   .strip {
     width: auto; flex: 0 0 auto; flex-direction: row; justify-content: space-around;
     padding: 4px max(8px, env(safe-area-inset-left)) max(4px, env(safe-area-inset-bottom));
@@ -570,47 +577,61 @@ body.fullview .toast { bottom: calc(max(16px, env(safe-area-inset-bottom)) + 64p
   }
   .strip-sep { width: 1px; height: 24px; margin: 0; }
   .strip-foot { flex: 0 0 1px; height: 24px; background: var(--button-border); opacity: .7; }
-  /* ten tools across: they scroll sideways when the screen is narrower than they are */
-  .strip { overflow-x: auto; scrollbar-width: none; gap: 2px; justify-content: space-between; }
+  /* Presets, Edit and the tools across (app.js renderStrip), the active one on the accent, as the
+     phone editors' row; they scroll sideways only on a screen narrower than they are */
+  .strip { overflow-x: auto; scrollbar-width: none; gap: 2px; justify-content: space-around; }
   .strip::-webkit-scrollbar { display: none; }
-  .strip-btn { flex: 0 0 auto; width: 36px; }
+  .strip-btn { flex: 0 0 auto; width: 48px; height: 40px; border-radius: 10px; }
+  .strip-btn[aria-pressed="true"] { background: var(--accent); color: #fff; }
   .file-name, .credit, #zoomBtn { display: none; }
   .tb-drop .lc-dropdown-text { display: none; }
   .tb-btn span { display: none; }
-  #openBtn span, #exportBtn span { display: inline; }
-  #closeBtn { display: none; }
   .lc-section-head { height: 46px; }
 }
 
 /* ---------------------------------------------------------------- phones either way up (narrow, or
-   short on a touch screen: held sideways; app.js PHONE_CHROME): the bar under the photo leaves, its
-   controls float over the photo's corners as the phone editors have them, the filmstrip is
-   thumbnails only. The photo keeps the room. */
-.photo-float { display: none; }
+   short on a touch screen: held sideways; app.js PHONE_CHROME): no bar keeps room above or under
+   the photo, as the phone editors have it. The top bar floats over the photo's top (Open, and a
+   capsule of Show Original, Undo, Redo, Export and More); what the desktop's bar under the photo
+   holds is in More. The filmstrip is thumbnails only. */
 @media (max-width: 699px), (max-height: 499px) and (pointer: coarse) {
   .bottombar { display: none; }
   .tb-btn.phone-only { display: inline-flex; }
-  .photo-float {
-    display: flex; position: absolute; z-index: 4; left: 0; right: 0; bottom: 0;
-    justify-content: space-between; align-items: flex-end; gap: 8px;
-    padding: 0 max(10px, env(safe-area-inset-right)) 10px max(10px, env(safe-area-inset-left));
-    pointer-events: none; transition: opacity .2s;
+  .workspace { padding-top: env(safe-area-inset-top); }
+  .topbar {
+    position: absolute; z-index: 5; top: 0; left: 0; right: 0; min-height: 0; align-items: flex-start;
+    padding: calc(env(safe-area-inset-top) + 8px) max(10px, env(safe-area-inset-right)) 0 max(10px, env(safe-area-inset-left));
+    background: none; border: 0; pointer-events: none; transition: opacity .2s;
   }
-  .float-group { display: flex; gap: 8px; }
-  .float-btn {
-    width: 40px; height: 40px; display: grid; place-items: center; padding: 0; pointer-events: auto;
-    border: 0; border-radius: 50%; background: rgba(24, 24, 24, .58); color: #ececec; cursor: pointer;
-    box-shadow: 0 1px 6px rgba(0, 0, 0, .35); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
-    -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
+  .topbar > :not(.grow), .top-actions > * { pointer-events: auto; }
+  .file-name, #closeBtn { display: none; }
+  #openBtn, .top-actions {
+    height: 44px; border: 1px solid rgba(255, 255, 255, .1); background: rgba(28, 28, 28, .55); color: #f0f0f0;
+    box-shadow: 0 2px 12px rgba(0, 0, 0, .35); -webkit-backdrop-filter: blur(14px) saturate(1.3); backdrop-filter: blur(14px) saturate(1.3);
   }
-  .float-btn:active { background: rgba(60, 60, 60, .8); }
-  .float-btn[aria-pressed="true"] { background: rgba(236, 236, 236, .92); color: #1c1c1c; }
-  /* a finger (or the pen) on the photo: they step aside, after a moment, so a quick tap doesn't flicker them */
-  .stage.touching .photo-float { opacity: 0; transition: opacity .15s .15s; }
-  .stage.touching .float-btn { pointer-events: none; }
-  /* the crop has its own controls in the panel; the full-screen preview its bar */
-  body.crop-mode .photo-float, body.fullview .photo-float { display: none; }
-  /* a message while working sits over them */
+  #openBtn { width: 44px; padding: 0; border-radius: 50%; }
+  .topbar #openBtn span, .topbar #exportBtn span { display: none; }
+  .top-actions { display: flex; align-items: center; padding: 0 3px; border-radius: 22px; }
+  .top-actions .tb-btn, .top-actions .tb-btn.primary {
+    width: auto; min-width: 42px; min-height: 40px; padding: 0 8px; border: 0; border-radius: 20px;
+    background: none; color: inherit; font-weight: inherit; -webkit-tap-highlight-color: transparent;
+  }
+  .top-actions .tb-btn:hover:not(:disabled) { background: none; }
+  .top-actions .tb-btn:active:not(:disabled) { background: rgba(255, 255, 255, .14); }
+  .top-actions .tb-btn:disabled { opacity: .35; }
+  .top-actions .tb-btn[aria-pressed="true"] { background: rgba(236, 236, 236, .92); color: #1c1c1c; }
+  /* what is written over the photo's top (a previewed profile, Before / After) sits under the bar */
+  .hover-badge { top: 60px; }
+  .pane-label { top: 58px; }
+  /* while cropping, the photo starts under the bar and clear of the screen's edges: the crop's edges
+     and corners are the photo's, and must be in reach; its ratio is written between bar and photo */
+  body.cropping .stage-col { padding: 90px 12px 12px; }
+  body.cropping #cropBadge { top: 60px; }
+  /* a finger (or the pen) on the photo: the bars over it step aside, after a moment, so a quick tap doesn't flicker them */
+  body.touching .topbar, body.touching .stage-tabs { opacity: 0; transition: opacity .15s .15s; }
+  body.touching .topbar *, body.touching .stage-tabs * { pointer-events: none; }
+  body.fullview .stage-tabs { display: none; }
+  /* a message while working sits over the tabs' band */
   .busy { bottom: 60px; }
   .filmstrip { height: 62px; padding: 4px 6px; gap: 4px; border-top-width: 1px; }
   .film-item { flex: 0 0 64px; }
@@ -621,9 +642,11 @@ body.fullview .toast { bottom: calc(max(16px, env(safe-area-inset-bottom)) + 64p
   .film-badge { right: 5px; bottom: 5px; }
   .film-close { top: 1px; right: 1px; width: 20px; height: 20px; }
 }
-/* a phone held sideways: the panel at the side as on a desktop, the bars lower, no Tools tab */
+/* a phone held sideways: the panel at the side as on a desktop (the top bar over the photo only),
+   no Tools tab */
 @media (max-height: 499px) and (min-width: 700px) and (pointer: coarse) {
-  .topbar { min-height: 38px; }
+  .topbar { right: calc(var(--panel-w) + var(--strip-w)); }
+  body.panel-shut .topbar { right: var(--strip-w); }
   .panel-tabs { display: none; }
   .histogram { height: 64px; }
 }

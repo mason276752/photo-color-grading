@@ -19,10 +19,14 @@
     <span class="file-name" id="fileName"></span>
     <button id="closeBtn" class="tb-btn small icon" type="button" hidden></button>
     <span class="grow"></span>
-    <button id="undoBtn" class="tb-btn icon" type="button" disabled></button>
-    <button id="redoBtn" class="tb-btn icon" type="button" disabled></button>
-    <button id="moreBtn" class="tb-btn icon phone-only" type="button" disabled></button>
-    <button id="exportBtn" class="tb-btn primary" type="button" disabled>Export</button>
+    <!-- phones: one capsule floating over the photo's top, as the phone editors have it -->
+    <span class="top-actions" id="topActions">
+      <button id="topOriginalBtn" class="tb-btn icon phone-only" type="button" disabled></button>
+      <button id="undoBtn" class="tb-btn icon" type="button" disabled></button>
+      <button id="redoBtn" class="tb-btn icon" type="button" disabled></button>
+      <button id="exportBtn" class="tb-btn primary" type="button" disabled>Export</button>
+      <button id="moreBtn" class="tb-btn icon phone-only" type="button" disabled></button>
+    </span>
   </header>
 
   <main class="workspace">
@@ -38,21 +42,13 @@
           <span id="fullLayoutDrop" class="tb-drop"></span>
           <button id="fullExitBtn" class="tb-btn small icon" type="button"></button>
         </div>
-        <!-- phones: what the desktop's bar under the photo holds, floating over the photo's corners -->
-        <div class="photo-float" id="photoFloat" hidden>
-          <div class="float-group">
-            <button id="floatOriginalBtn" class="float-btn" type="button"></button>
-            <button id="floatLayoutBtn" class="float-btn" type="button" aria-haspopup="listbox"></button>
-          </div>
-          <div class="float-group">
-            <button id="floatFilmBtn" class="float-btn" type="button" hidden></button>
-            <button id="floatFullBtn" class="float-btn" type="button"></button>
-          </div>
-        </div>
+        <!-- phones: an Edit category's tabs (Effects | Vignette | Grain…), over the photo's foot -->
+        <div class="stage-tabs" id="stageTabs"></div>
         <div class="hover-badge" id="hoverBadge" hidden></div>
-        <div class="hover-badge" id="cropBadge" hidden></div>
         <div class="busy" id="busy" hidden><span class="spinner" aria-hidden="true"></span><span id="busyText"></span></div>
       </div>
+      <!-- the crop's ratio, over the photo's top (phones: between the top bar and the photo) -->
+      <div class="hover-badge" id="cropBadge" hidden></div>
       <div class="bottombar">
         <button id="originalBtn" class="tb-btn small" type="button" disabled>Show Original</button>
         <span id="layoutDrop" class="tb-drop"></span>
@@ -69,7 +65,6 @@
     </section>
 
     <aside class="panel" id="panel">
-      <button class="panel-grip" id="panelGrip" type="button"></button>
       <div class="panel-tabs"><span class="panel-tab" data-t="Tools">Tools</span></div>
       <canvas id="histogram" class="histogram" aria-hidden="true"></canvas>
       <div class="panel-body" id="panelBody"></div>

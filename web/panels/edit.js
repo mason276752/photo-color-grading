@@ -218,7 +218,8 @@ export function render(app, root, { foot } = {}) {
 // away, the row staying, so the photo has the room. A category starts with its switches and the
 // buttons that open its larger tools (Curve; Color Grading, Color Mixer), each in a view of its
 // own with the way back, or splits its controls into tabs (Effects | Vignette | Grain…), so the
-// panel stays low and the photo keeps the width of the screen.
+// panel stays low and the photo keeps the width of the screen. The panel is as tall as what it
+// holds (up to a limit, then it scrolls): a category of two sliders leaves the photo the rest.
 function renderCompact(app, root, foot, { sections, bodies, parts, bw }) {
   const { t, state, ui } = app;
   const d = state.settings;
@@ -228,12 +229,12 @@ function renderCompact(app, root, foot, { sections, bodies, parts, bw }) {
   root.classList.add('lc-compact');
   root.dataset.tab = current;
 
-  // a category split into tabs, as the phone editors split theirs
+  // a category split into tabs, as the phone editors split theirs (they lie over the photo's foot:
+  // app.js renderPanel). Calibration's seven sliders stay on one page, under their headings.
   const TABS = {
     effects: [['effects', 'Effects'], ['vignette', 'Vignette'], ['grain', 'Grain']],
     detail: [['sharpen', 'Sharpening'], ['noise', 'Noise Reduction'], ['colorNoise', 'Color Noise Reduction']],
     optics: [['lens', 'Lens Corrections'], ['manual', 'Manual'], ['defringe', 'Defringe']],
-    calibration: [['calShadows', 'Shadows'], ['calRed', 'Red Primary'], ['calGreen', 'Green Primary'], ['calBlue', 'Blue Primary']],
   };
   // the larger tools a category opens in a view of their own
   const VIEWS = {

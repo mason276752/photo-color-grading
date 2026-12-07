@@ -40,6 +40,8 @@ const PANELS = {
 };
 // (as LightCraft's strip: Presets and Edit, the tools, Versions and History; Keywords and Info at its foot)
 const STRIP = [['presets', 'edit'], ['crop', 'remove', 'masking', 'redeye'], ['versions', 'history'], ['keywords', 'info']];
+// (phones) the panels their row of tools leaves out, in the top bar's More menu
+const MORE_PANELS = ['versions', 'history', 'keywords', 'info'];
 // The panels that are tools, taking the panel's place while in use (`RightPanel::is_tool`).
 const TOOLS = ['crop', 'remove', 'masking', 'redeye'];
 // Expand's Transform Scale: the photo at half its frame, so the crop can take in as much again.
@@ -78,7 +80,6 @@ const UI_DEFAULTS = {
   filmstrip: true,
   // phones: the Edit category on show, and the panel's height (0: the default) as its grab handle left it
   editTab: 'light',
-  sheetH: 0,
   // phones: the Edit panel folded away (its category again), the tool view open in it (Curve…),
   // each category's tab (Effects | Vignette | Grain…), and the profile group on show
   editFolded: false,
@@ -410,11 +411,13 @@ function renderPanel(force = false) {
   document.body.classList.toggle('sheet-folded', !!(app.compact && app.ui.panel === 'edit' && app.ui.editFolded && s?.photo));
   // (phones) the crop takes the tools' place until Cancel or Done
   document.body.classList.toggle('crop-mode', !!(app.compact && app.ui.panel === 'crop' && s?.photo));
+  // (phones, either way up) the crop's handles stay clear of the top bar over the photo
+  document.body.classList.toggle('cropping', !!(app.ui.panel === 'crop' && s?.photo));
   // the ratio the crop holds, over the photo while cropping
   const badge = $('cropBadge');
   badge.hidden = !(s?.photo && app.ui.panel === 'crop' && !app.ui.fullscreen);
   if (!badge.hidden) badge.textContent = Crop.aspectLabel(app);
-  applySheet();
+  if (shut || !s?.photo) $('stageTabs').replaceChildren();
   if (shut && s?.photo) {
     body.replaceChildren();
     foot.replaceChildren();
@@ -443,19 +446,16 @@ function renderPanel(force = false) {
   const root = el('div', `panel-${app.ui.panel}`);
   foot.replaceChildren();
   p.render(app, root, { foot });
+  // (phones) an Edit category's tabs (Effects | Vignette | Grain…) lie over the photo's foot, as the
+  // phone editors have them: the panel under it keeps only the controls
+  const tabs = app.compact && app.ui.panel === 'edit' ? root.querySelector('.lc-subtabs') : null;
+  $('stageTabs').replaceChildren(...(tabs ? [tabs] : []));
   body.replaceChildren(root);
   // (another Edit category starts at its top too)
   body.scrollTop = app.compact && app.ui.panel === 'edit' && shownTab !== app.ui.editTab ? 0 : scroll;
   shownTab = app.ui.editTab;
 }
 let shownTab = null;
-
-// Phones: the panel's height, as its grab handle left it (else the stylesheet's).
-function applySheet() {
-  const h = app.ui.sheetH;
-  if (h > 0) document.body.style.setProperty('--sheet-h', `${Math.min(h, Math.round(innerHeight * 0.7))}px`);
-  else document.body.style.removeProperty('--sheet-h');
-}
 
 function emptyPanel() {
   const d = el('div', 'lc-empty-panel');
@@ -467,9 +467,12 @@ function renderStrip() {
   const strip = $('strip');
   strip.replaceChildren();
   const has = !!app.state?.photo;
-  STRIP.forEach((group, gi) => {
+  // (phones: Presets, Edit and the tools, as the phone editors' row, which fits without scrolling;
+  // Versions, History, Keywords and Info are in the top bar's More menu)
+  const groups = app.phoneChrome ? STRIP.slice(0, 2) : STRIP;
+  groups.forEach((group, gi) => {
     // (Keywords and Info at the strip's foot on a desktop, as LightCraft has them)
-    if (gi === STRIP.length - 1) strip.append(el('span', 'strip-foot'));
+    if (gi && gi === STRIP.length - 1) strip.append(el('span', 'strip-foot'));
     else if (gi) strip.append(el('span', 'strip-sep'));
     for (const id of group) {
       const p = PANELS[id];
@@ -501,12 +504,8 @@ function renderBars() {
   $('originalBtn').disabled = !has;
   $('originalBtn').setAttribute('aria-pressed', String(app.ui.showOriginal));
   $('moreBtn').disabled = !has;
-  // (phones) the controls floating over the photo
-  $('photoFloat').hidden = !has;
-  $('floatOriginalBtn').setAttribute('aria-pressed', String(app.ui.showOriginal));
-  $('floatLayoutBtn').setAttribute('aria-pressed', String(app.ui.beforeAfter !== 'single'));
-  $('floatFilmBtn').hidden = (s?.film || []).length < 2;
-  $('floatFilmBtn').setAttribute('aria-pressed', String(!!app.ui.filmstrip));
+  $('topOriginalBtn').disabled = !has;
+  $('topOriginalBtn').setAttribute('aria-pressed', String(app.ui.showOriginal));
   for (const id of ['layoutDrop', 'fullLayoutDrop']) {
     const layout = $(id).querySelector('.lc-dropdown');
     layout.setValue(app.ui.beforeAfter);
@@ -533,74 +532,38 @@ function buildBars() {
   $('filmBtn').innerHTML = svg('filmstrip', 18);
   setTip($('filmBtn'), t('Filmstrip'), app.keysOf('filmstrip'), { name: true });
   $('filmBtn').addEventListener('click', () => app.setUi({ filmstrip: !app.ui.filmstrip }));
-  // (phones) the panel's grab handle, as a bottom sheet's: dragged, it makes the panel taller or
-  // lower (and the photo the other way); dragged nearly to the bottom, or tapped, it shuts the
-  // panel. A tool's button brings the panel back.
-  const grip = $('panelGrip');
-  grip.setAttribute('aria-label', t('Close Panel'));
-  let pull = null;
-  const sheetMax = () => Math.round(innerHeight * 0.7);
-  grip.addEventListener('pointerdown', (e) => {
-    pull = { id: e.pointerId, y: e.clientY, h: $('panelBody').getBoundingClientRect().height, moved: false };
-    grip.setPointerCapture(e.pointerId);
-  });
-  grip.addEventListener('pointermove', (e) => {
-    if (!pull || e.pointerId !== pull.id) return;
-    const dy = e.clientY - pull.y;
-    if (!pull.moved && Math.abs(dy) < 6) return;
-    pull.moved = true;
-    document.body.style.setProperty('--sheet-h', `${Math.max(0, Math.min(sheetMax(), pull.h - dy))}px`);
-  });
-  grip.addEventListener('pointerup', (e) => {
-    const p = pull;
-    pull = null;
-    if (!p || e.pointerId !== p.id) return;
-    const h = p.h - (e.clientY - p.y);
-    if (!p.moved) app.shutPanel();
-    else if (h < 90) {
-      applySheet();
-      app.shutPanel();
-    } else app.setUi({ sheetH: Math.round(Math.min(sheetMax(), Math.max(120, h))) });
-  });
-  grip.addEventListener('pointercancel', () => {
-    pull = null;
-    applySheet();
-  });
-  // (the keyboard's Enter or Space on it)
-  grip.addEventListener('click', (e) => {
-    if (e.detail === 0) app.shutPanel();
-  });
-  // (phones) what the desktop's bar under the photo holds floats over the photo's corners, as the
-  // phone editors have it: Show Original and Before/After at the left, the filmstrip (with several
-  // photos) and Full Screen Preview at the right; the bars keep no room for them. The rest, Copy /
-  // Paste Edit Settings and Close, is in the top bar's More menu.
-  $('floatOriginalBtn').innerHTML = svg('original', 20);
-  setTip($('floatOriginalBtn'), t('Show Original'), app.keysOf('showOriginal'), { name: true });
-  $('floatLayoutBtn').innerHTML = svg('compare', 20);
-  setTip($('floatLayoutBtn'), t('Before/After'), null, { name: true });
-  $('floatLayoutBtn').addEventListener('click', () => {
-    const items = [{ group: t('Before/After'), items: LAYOUTS.map(([k, l]) => [k, t(l)]) }];
-    openMenu($('floatLayoutBtn'), items, app.ui.beforeAfter, (v) => app.setUi({ beforeAfter: v }));
-  });
-  $('floatFilmBtn').innerHTML = svg('filmstrip', 20);
-  setTip($('floatFilmBtn'), t('Filmstrip'), app.keysOf('filmstrip'), { name: true });
-  $('floatFilmBtn').addEventListener('click', () => app.setUi({ filmstrip: !app.ui.filmstrip }));
-  $('floatFullBtn').innerHTML = svg('fullscreen', 20);
-  setTip($('floatFullBtn'), t('Full Screen Preview'), app.keysOf('fullscreen'), { name: true });
-  $('floatFullBtn').addEventListener('click', () => app.setFullscreen(true));
+  // (phones) the top bar floats over the photo's top, as the phone editors have it: Open, and one
+  // capsule of Show Original, Undo, Redo, Export and More. More holds what the desktop's bar under
+  // the photo has (Before/After, the filmstrip, Full Screen Preview, Copy / Paste Edit Settings),
+  // the panels the phone's row of tools leaves out (Versions, History, Keywords, Info), and Close.
+  $('topOriginalBtn').innerHTML = svg('original', 20);
+  setTip($('topOriginalBtn'), t('Show Original'), app.keysOf('showOriginal'), { name: true });
   $('moreBtn').innerHTML = svg('more', 20);
   setTip($('moreBtn'), t('More'), null, { name: true });
   $('moreBtn').addEventListener('click', () => {
     const s = app.state;
+    const many = (s?.film || []).length > 1;
     const items = [
+      { group: t('Before/After'), items: LAYOUTS.map(([k, l]) => [`layout:${k}`, t(l)]) },
+      { divider: true },
+      ['filmstrip', t('Filmstrip'), !many],
+      ['fullscreen', t('Full Screen Preview')],
+      { divider: true },
       ['copy', t('Copy Edit Settings')],
       ['paste', t('Paste Edit Settings'), !s?.tools?.clipboard],
       ['copyChoose', t('Copy Settings…')],
       { divider: true },
+      ...MORE_PANELS.map((id) => [`panel:${id}`, t(PANELS[id].tip)]),
+      { divider: true },
       ['close', t('Close')],
     ];
-    openMenu($('moreBtn'), items, [], (v) => {
-      if (v === 'copy') app.copyAll();
+    const on = [`layout:${app.ui.beforeAfter}`, `panel:${app.ui.panel}`, ...(app.ui.filmstrip && many ? ['filmstrip'] : [])];
+    openMenu($('moreBtn'), items, on, (v) => {
+      if (v.startsWith('layout:')) app.setUi({ beforeAfter: v.slice(7) });
+      else if (v.startsWith('panel:')) app.togglePanel(v.slice(6));
+      else if (v === 'filmstrip') app.setUi({ filmstrip: !app.ui.filmstrip });
+      else if (v === 'fullscreen') app.setFullscreen(true);
+      else if (v === 'copy') app.copyAll();
       else if (v === 'paste') app.pasteSettings();
       else if (v === 'copyChoose') app.copySettings();
       else if (v === 'close') app.closePhotos(null);
@@ -648,7 +611,7 @@ function buildBars() {
   $('redoBtn').addEventListener('click', () => app.run('edit.redo'));
   // Show Original: while held with a mouse (or `\\`); on a touch screen a tap shows the original
   // and the next tap the edit again (as does an edit made meanwhile: `toggleOriginal`)
-  for (const orig of [$('originalBtn'), $('fullOriginalBtn'), $('floatOriginalBtn')]) {
+  for (const orig of [$('originalBtn'), $('fullOriginalBtn'), $('topOriginalBtn')]) {
     let touch = false;
     orig.addEventListener('pointerdown', (e) => {
       touch = e.pointerType === 'touch';
@@ -1148,14 +1111,15 @@ async function start() {
     renderBars();
   });
   // phones either way up (a narrow window, or a short one on a touch screen: a phone held sideways):
-  // the controls float over the photo, a filmstrip of one photo stays away (the same query as
-  // style.css's phone chrome)
+  // the top bar floats over the photo, the row of tools is the tools, a filmstrip of one photo
+  // stays away (the same query as style.css's phone chrome)
   const phone = matchMedia(PHONE_CHROME);
   app.phoneChrome = phone.matches;
   phone.addEventListener('change', () => {
     app.phoneChrome = phone.matches;
     if (!app.film) return;
     app.film.render(app.state);
+    renderStrip();
     app.stage.relayout();
   });
   await loadLanguage(BUILD);
