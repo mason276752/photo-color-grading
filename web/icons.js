@@ -9,7 +9,8 @@ const P = {
   eyeOff: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/><path d="M3 21 21 3"/>',
   versions: '<rect x="6" y="3" width="13" height="13" rx="1.5"/><path d="M3 7v12a2 2 0 0 0 2 2h12"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
-  target: '<circle cx="9" cy="12" r="5"/><circle cx="9" cy="12" r="1.2" fill="currentColor"/><path d="M19 4v16M16 7l3-3 3 3M16 17l3 3 3-3"/>',
+  // (icons.rs `Icon::Target`: a ring with a dot, centred, as Lightroom's; no up / down arrows)
+  target: '<circle cx="12" cy="12" r="7.2"/><circle cx="12" cy="12" r="2.4" fill="currentColor" stroke="none"/>',
   picker: '<path d="m15 3 6 6-3 3-6-6z"/><path d="M12 6 4 14v4h4l8-8"/><path d="M3 21l1-3"/>',
   curve: '<rect x="3" y="3" width="18" height="18" rx="2"/><path d="M5 19C11 19 13 5 19 5"/>',
   radial: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="4"/>',

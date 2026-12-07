@@ -511,9 +511,6 @@ body.fullview .toast { bottom: calc(max(16px, env(safe-area-inset-bottom)) + 64p
   .lc-cat:active { background: var(--hover); }
   .lc-cat-sep { flex: 0 0 1px; height: 30px; margin: 0 4px; background: var(--button-border); }
   .lc-compact { padding-top: 4px; }
-  /* the bar under the photo goes into the top bar (Show Original) and its More menu */
-  .bottombar { display: none; }
-  .tb-btn.phone-only { display: inline-flex; }
   /* the Edit category tapped again: folded away, the categories and tools stay */
   body.sheet-folded .panel-body, body.sheet-folded .panel-grip { display: none; }
   /* a category's tabs (Effects | Vignette | Grain…), centred while they fit */
@@ -579,16 +576,54 @@ body.fullview .toast { bottom: calc(max(16px, env(safe-area-inset-bottom)) + 64p
   .strip-btn { flex: 0 0 auto; width: 36px; }
   .file-name, .credit, #zoomBtn { display: none; }
   .tb-drop .lc-dropdown-text { display: none; }
-  .bottombar { gap: 4px; padding-left: 8px; padding-right: 8px; }
-  .bottombar { min-height: 34px; }
   .tb-btn span { display: none; }
   #openBtn span, #exportBtn span { display: inline; }
-  .filmstrip { height: 88px; padding: 4px 6px; border-top-width: 2px; }
-  .film-item { flex-basis: 84px; }
   #closeBtn { display: none; }
-  .film-thumb { height: 52px; }
-  .film-thumb canvas { max-width: 76px; max-height: 52px; }
-  .film-name { font-size: 10px; max-width: 78px; }
-  #copyBtn { font-size: 11px; padding: 0 8px; }
   .lc-section-head { height: 46px; }
+}
+
+/* ---------------------------------------------------------------- phones either way up (narrow, or
+   short on a touch screen: held sideways; app.js PHONE_CHROME): the bar under the photo leaves, its
+   controls float over the photo's corners as the phone editors have them, the filmstrip is
+   thumbnails only. The photo keeps the room. */
+.photo-float { display: none; }
+@media (max-width: 699px), (max-height: 499px) and (pointer: coarse) {
+  .bottombar { display: none; }
+  .tb-btn.phone-only { display: inline-flex; }
+  .photo-float {
+    display: flex; position: absolute; z-index: 4; left: 0; right: 0; bottom: 0;
+    justify-content: space-between; align-items: flex-end; gap: 8px;
+    padding: 0 max(10px, env(safe-area-inset-right)) 10px max(10px, env(safe-area-inset-left));
+    pointer-events: none; transition: opacity .2s;
+  }
+  .float-group { display: flex; gap: 8px; }
+  .float-btn {
+    width: 40px; height: 40px; display: grid; place-items: center; padding: 0; pointer-events: auto;
+    border: 0; border-radius: 50%; background: rgba(24, 24, 24, .58); color: #ececec; cursor: pointer;
+    box-shadow: 0 1px 6px rgba(0, 0, 0, .35); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+    -webkit-tap-highlight-color: transparent; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
+  }
+  .float-btn:active { background: rgba(60, 60, 60, .8); }
+  .float-btn[aria-pressed="true"] { background: rgba(236, 236, 236, .92); color: #1c1c1c; }
+  /* a finger (or the pen) on the photo: they step aside, after a moment, so a quick tap doesn't flicker them */
+  .stage.touching .photo-float { opacity: 0; transition: opacity .15s .15s; }
+  .stage.touching .float-btn { pointer-events: none; }
+  /* the crop has its own controls in the panel; the full-screen preview its bar */
+  body.crop-mode .photo-float, body.fullview .photo-float { display: none; }
+  /* a message while working sits over them */
+  .busy { bottom: 60px; }
+  .filmstrip { height: 62px; padding: 4px 6px; gap: 4px; border-top-width: 1px; }
+  .film-item { flex: 0 0 64px; }
+  .film-cell { padding: 3px; gap: 0; }
+  .film-thumb { height: 48px; }
+  .film-thumb canvas { max-width: 58px; max-height: 48px; }
+  .film-name { display: none; }
+  .film-badge { right: 5px; bottom: 5px; }
+  .film-close { top: 1px; right: 1px; width: 20px; height: 20px; }
+}
+/* a phone held sideways: the panel at the side as on a desktop, the bars lower, no Tools tab */
+@media (max-height: 499px) and (min-width: 700px) and (pointer: coarse) {
+  .topbar { min-height: 38px; }
+  .panel-tabs { display: none; }
+  .histogram { height: 64px; }
 }

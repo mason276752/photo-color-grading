@@ -19,6 +19,9 @@ const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
 const pt = (p) => ({ x: p.x ?? p[0], y: p.y ?? p[1] });
 const finite = (q) => Number.isFinite(q?.x) && Number.isFinite(q?.y);
+// The brush's Density, 1–100 (`brush_tool` in detail/masks.rs: a stroke at 0 would paint nothing;
+// settings saved before Density have none, and get full)
+const brushDensity = (b) => (Number.isFinite(b.density) ? Math.min(100, Math.max(1, b.density)) : 100);
 
 export class Tools {
   constructor(app) {
@@ -598,7 +601,7 @@ export class Tools {
 
   brushParams(g, erase) {
     const b = this.app.ui.brush;
-    const p = { points: g.points.map((q) => [q.x, q.y]), size: b.size, feather: b.feather, flow: b.flow, erase, autoMask: !!b.autoMask };
+    const p = { points: g.points.map((q) => [q.x, q.y]), size: b.size, feather: b.feather, flow: b.flow, density: brushDensity(b), erase, autoMask: !!b.autoMask };
     if (g.pressure.length === g.points.length) p.pressure = g.pressure;
     if (g.id != null) p.id = g.id;
     return p;
@@ -684,7 +687,8 @@ export class Tools {
     if (gesture?.kind === 'stroke' && gesture.mask && gesture.tinted) {
       const b = app.ui.brush;
       g.save();
-      g.globalAlpha = 0.5 * Math.min(1, Math.max(0.15, b.flow / 100));
+      // (Density caps what the stroke covers, however much flow builds up)
+      g.globalAlpha = 0.5 * Math.min(1, Math.max(0.15, Math.min(b.flow, brushDensity(b)) / 100));
       g.strokeStyle = gesture.erase ? 'rgba(255,255,255,1)' : 'rgb(230,30,40)';
       g.lineWidth = gesture.r * 2 * (1 - 0.5 * (b.feather / 100));
       g.lineCap = 'round';

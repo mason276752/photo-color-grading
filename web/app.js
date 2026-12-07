@@ -67,7 +67,7 @@ const UI_DEFAULTS = {
   visualizeSpots: false,
   spotsThreshold: 50,
   toolOverlay: 'auto',
-  brush: { size: 0.04, feather: 50, flow: 60, erase: false, autoMask: false, pressure: true },
+  brush: { size: 0.04, feather: 50, flow: 60, density: 100, erase: false, autoMask: false, pressure: true },
   maskOverlayOn: false,
   maskView: 'color',
   cropOverlay: 'thirds',
@@ -500,9 +500,13 @@ function renderBars() {
   $('exportBtn').disabled = !has;
   $('originalBtn').disabled = !has;
   $('originalBtn').setAttribute('aria-pressed', String(app.ui.showOriginal));
-  $('topOriginalBtn').disabled = !has;
-  $('topOriginalBtn').setAttribute('aria-pressed', String(app.ui.showOriginal));
   $('moreBtn').disabled = !has;
+  // (phones) the controls floating over the photo
+  $('photoFloat').hidden = !has;
+  $('floatOriginalBtn').setAttribute('aria-pressed', String(app.ui.showOriginal));
+  $('floatLayoutBtn').setAttribute('aria-pressed', String(app.ui.beforeAfter !== 'single'));
+  $('floatFilmBtn').hidden = (s?.film || []).length < 2;
+  $('floatFilmBtn').setAttribute('aria-pressed', String(!!app.ui.filmstrip));
   for (const id of ['layoutDrop', 'fullLayoutDrop']) {
     const layout = $(id).querySelector('.lc-dropdown');
     layout.setValue(app.ui.beforeAfter);
@@ -566,36 +570,39 @@ function buildBars() {
   grip.addEventListener('click', (e) => {
     if (e.detail === 0) app.shutPanel();
   });
-  // (phones) Show Original in the top bar, and what the desktop's bar under the photo holds in the
-  // More menu: the photo keeps the room
-  $('topOriginalBtn').innerHTML = svg('original', 20);
-  setTip($('topOriginalBtn'), t('Show Original'), app.keysOf('showOriginal'), { name: true });
-  $('topOriginalBtn').addEventListener('click', () => app.toggleOriginal());
+  // (phones) what the desktop's bar under the photo holds floats over the photo's corners, as the
+  // phone editors have it: Show Original and Before/After at the left, the filmstrip (with several
+  // photos) and Full Screen Preview at the right; the bars keep no room for them. The rest, Copy /
+  // Paste Edit Settings and Close, is in the top bar's More menu.
+  $('floatOriginalBtn').innerHTML = svg('original', 20);
+  setTip($('floatOriginalBtn'), t('Show Original'), app.keysOf('showOriginal'), { name: true });
+  $('floatLayoutBtn').innerHTML = svg('compare', 20);
+  setTip($('floatLayoutBtn'), t('Before/After'), null, { name: true });
+  $('floatLayoutBtn').addEventListener('click', () => {
+    const items = [{ group: t('Before/After'), items: LAYOUTS.map(([k, l]) => [k, t(l)]) }];
+    openMenu($('floatLayoutBtn'), items, app.ui.beforeAfter, (v) => app.setUi({ beforeAfter: v }));
+  });
+  $('floatFilmBtn').innerHTML = svg('filmstrip', 20);
+  setTip($('floatFilmBtn'), t('Filmstrip'), app.keysOf('filmstrip'), { name: true });
+  $('floatFilmBtn').addEventListener('click', () => app.setUi({ filmstrip: !app.ui.filmstrip }));
+  $('floatFullBtn').innerHTML = svg('fullscreen', 20);
+  setTip($('floatFullBtn'), t('Full Screen Preview'), app.keysOf('fullscreen'), { name: true });
+  $('floatFullBtn').addEventListener('click', () => app.setFullscreen(true));
   $('moreBtn').innerHTML = svg('more', 20);
   setTip($('moreBtn'), t('More'), null, { name: true });
   $('moreBtn').addEventListener('click', () => {
     const s = app.state;
-    const many = (s?.film || []).length > 1;
     const items = [
-      { group: t('Before/After'), items: LAYOUTS.map(([k, l]) => [`layout:${k}`, t(l)]) },
-      { divider: true },
       ['copy', t('Copy Edit Settings')],
       ['paste', t('Paste Edit Settings'), !s?.tools?.clipboard],
       ['copyChoose', t('Copy Settings…')],
       { divider: true },
-      ['filmstrip', t('Filmstrip'), !many],
-      ['fullscreen', t('Full Screen Preview')],
-      { divider: true },
       ['close', t('Close')],
     ];
-    const on = [`layout:${app.ui.beforeAfter}`, ...(app.ui.filmstrip && many ? ['filmstrip'] : [])];
-    openMenu($('moreBtn'), items, on, (v) => {
-      if (v.startsWith('layout:')) app.setUi({ beforeAfter: v.slice(7) });
-      else if (v === 'copy') app.copyAll();
+    openMenu($('moreBtn'), items, [], (v) => {
+      if (v === 'copy') app.copyAll();
       else if (v === 'paste') app.pasteSettings();
       else if (v === 'copyChoose') app.copySettings();
-      else if (v === 'filmstrip') app.setUi({ filmstrip: !app.ui.filmstrip });
-      else if (v === 'fullscreen') app.setFullscreen(true);
       else if (v === 'close') app.closePhotos(null);
     });
   });
@@ -641,7 +648,7 @@ function buildBars() {
   $('redoBtn').addEventListener('click', () => app.run('edit.redo'));
   // Show Original: while held with a mouse (or `\\`); on a touch screen a tap shows the original
   // and the next tap the edit again (as does an edit made meanwhile: `toggleOriginal`)
-  for (const orig of [$('originalBtn'), $('fullOriginalBtn')]) {
+  for (const orig of [$('originalBtn'), $('fullOriginalBtn'), $('floatOriginalBtn')]) {
     let touch = false;
     orig.addEventListener('pointerdown', (e) => {
       touch = e.pointerType === 'touch';
@@ -783,6 +790,8 @@ function applyState(state) {
 // hand the file to the system: on iPhone and iPad the share sheet, whose Save Image puts it in
 // Photos (a download there only reaches Files). A long press on Export opens the options.
 const touchFirst = () => matchMedia('(pointer: coarse)').matches && !matchMedia('(pointer: fine)').matches;
+// Phones either way up: a narrow window, or a short one on a touch screen (style.css's phone chrome).
+const PHONE_CHROME = '(max-width: 699px), (max-height: 499px) and (pointer: coarse)';
 const appleMobile = () => /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const EXPORT_DEFAULTS = { format: 'jpeg', quality: 90, size: 0 };
 
@@ -1137,6 +1146,17 @@ async function start() {
     app.film.render(app.state);
     renderPanel(true);
     renderBars();
+  });
+  // phones either way up (a narrow window, or a short one on a touch screen: a phone held sideways):
+  // the controls float over the photo, a filmstrip of one photo stays away (the same query as
+  // style.css's phone chrome)
+  const phone = matchMedia(PHONE_CHROME);
+  app.phoneChrome = phone.matches;
+  phone.addEventListener('change', () => {
+    app.phoneChrome = phone.matches;
+    if (!app.film) return;
+    app.film.render(app.state);
+    app.stage.relayout();
   });
   await loadLanguage(BUILD);
   document.documentElement.lang = lang;

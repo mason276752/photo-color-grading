@@ -54,11 +54,8 @@ pub fn new_session(originals: &Originals) -> Session {
     let o = originals.clone();
     s.media.file_loader = Some(Arc::new(move |path: &str, max_edge: usize, with: lightcraft_engine::media::RawDecode<'_>| {
         let bytes = bytes_of(&o, path)?;
-        // Remove Hot Pixels (on by default for raws) times itself with `std::time::Instant` in
-        // `crates/engine/src/files/load.rs`, which panics in the browser's wasm: the mosaic pass is
-        // skipped there, natively it runs as upstream does.
-        let outliers = with.outliers && !cfg!(target_arch = "wasm32");
-        lightcraft_engine::files::load_bytes_decoded(&bytes, max_edge, lightcraft_engine::media::RawDecode { dcp: None, outliers })
+        // (Remove Hot Pixels runs in the browser too, since upstream's timer is `web_time`: #4017)
+        lightcraft_engine::files::load_bytes_decoded(&bytes, max_edge, lightcraft_engine::media::RawDecode { dcp: None, outliers: with.outliers })
     }));
     let o = originals.clone();
     s.media.file_probe = Some(Arc::new(move |path: &str| lightcraft_engine::files::probe_bytes(path, &bytes_of(&o, path)?)));

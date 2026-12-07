@@ -41,7 +41,15 @@ crates/ui-egui/src/panels/detail/retouch.rs
 crates/ui-egui/src/panels/detail/masks.rs
 crates/ui-egui/src/panels/detail/geometry.rs
 crates/ui-egui/src/panels/detail/brush.rs
+crates/ui-egui/src/panels/presets.rs
+crates/ui-egui/src/panels/profiles.rs
+crates/ui-egui/src/panels/right/info.rs
+crates/ui-egui/src/panels/right/keywords.rs
+crates/ui-egui/src/dialogs/export/core.rs
 crates/ui-egui/src/menus/run.rs
+crates/ui-egui/src/shortcuts.rs
+crates/ui-egui/src/state.rs
 crates/ui-egui/src/widgets.rs
+crates/ui-egui/src/icons.rs
 crates/ui-egui/src/theme.rs
 crates/ui-egui/src/i18n.rs

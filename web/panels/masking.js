@@ -143,11 +143,13 @@ export function render(app, root) {
         checkbox(t('Auto Mask'), !!ui.brush.autoMask, (on) => app.setUi({ brush: { ...app.ui.brush, autoMask: on } }), { title: t('Paint only areas like the one under the brush') }),
         checkbox(t('Pen Pressure'), ui.brush.pressure !== false, (on) => app.setUi({ brush: { ...app.ui.brush, pressure: on } }), { title: t("A pen's pressure sets the size and flow of the brush") }),
       )));
-      // (`brush_settings` in masking.rs: the size shows as 400 × its fraction of the long edge)
+      // (`brush_settings` in masking.rs: the size shows as 400 × its fraction of the long edge;
+      // Density, the most a stroke covers however much flow builds up, resets to full)
       const b = [
         [{ id: 'ui.brushSize', label: 'Size', min: 1, max: 100, default: 16, step: 1, decimals: 0 }, 'size', 400],
         [{ id: 'ui.brushFeather', label: 'Feather', min: 0, max: 100, default: 50, step: 1, decimals: 0 }, 'feather', 1],
         [{ id: 'ui.brushFlow', label: 'Flow', min: 1, max: 100, default: 60, step: 1, decimals: 0 }, 'flow', 1],
+        [{ id: 'ui.brushDensity', label: 'Density', min: 1, max: 100, default: 100, step: 1, decimals: 0 }, 'density', 1],
       ];
       for (const [spec, key, scale] of b) {
         root.append(plainSlider(app, spec, { get: () => app.ui.brush[key] * scale, on: (_, v) => (app.ui.brush[key] = v / scale) }));

@@ -518,6 +518,11 @@ try {
     await idle(page);
     await dragSlider(page, 'mask.exposure', 0.85);
     await idle(page);
+    // the brush's Density (as LightCraft's brush settings: 1–100, full by default)
+    check((await page.locator('[data-control="ui.brushDensity"] input[type=range]').inputValue()) === '100', 'the brush has a Density slider, at full');
+    await dragSlider(page, 'ui.brushDensity', 0.5);
+    const density = await state(page, '(s, app) => app.ui.brush.density');
+    check(density > 40 && density < 60, `the Density slider sets the brush's density (${density})`);
     const steps = await state(page, '(s) => s.history.history.length');
     const a = await at(page, 0.2, 0.2), b = await at(page, 0.5, 0.25);
     await page.mouse.move(a.x, a.y);
@@ -531,6 +536,7 @@ try {
     await idle(page);
     const brush = await state(page, '(s) => s.settings.masks[2].components[0].shape');
     check(live && brush.kind === 'brush' && brush.strokes.length === 1 && brush.strokes[0].points.length > 6, 'a stroke on a mask with settings goes to the photo while painted, as one stroke');
+    check(Math.abs(brush.strokes[0].density - density) < 1e-6, `and carries the brush's Density (${brush.strokes[0].density})`);
     check(await state(page, `(s) => s.history.history.length === ${steps} + 1`), 'and is one undo step');
     await page.screenshot({ path: `${OUT}/masking-brush.png` });
 
@@ -856,6 +862,27 @@ try {
     // a low panel: the photo has most of the screen, as wide as the screen
     check(stage.width >= 389 && stage.height > 844 * 0.42 && panel.height < 844 * 0.42, `phone: the photo takes most of the screen (${Math.round(stage.width)}×${Math.round(stage.height)}, panel ${Math.round(panel.height)} px)`);
     check(await page.locator('#filmstrip').isHidden(), 'phone: no filmstrip for a single photo');
+    // what the desktop's bar under the photo holds floats over the photo's corners: no bar keeps room for it
+    check((await page.locator('.bottombar').isHidden()) && (await page.locator('#topOriginalBtn').count()) === 0, 'phone: no bar under the photo, no Show Original in the top bar');
+    const floats = await page.locator('.float-btn:visible').evaluateAll((b) => b.map((x) => x.id));
+    check(floats.join() === 'floatOriginalBtn,floatLayoutBtn,floatFullBtn', `phone: Show Original, Before/After and Full Screen float over the photo (${floats.join(', ')}; no filmstrip button for one photo)`);
+    const inside = await page.locator('.float-btn:visible').evaluateAll((b) => {
+      const r = document.getElementById('stage').getBoundingClientRect();
+      return b.every((x) => {
+        const q = x.getBoundingClientRect();
+        return q.top >= r.top && q.bottom <= r.bottom && q.left >= r.left && q.right <= r.right;
+      });
+    });
+    check(inside, 'phone: the floating controls lie over the photo');
+    await page.tap('#floatLayoutBtn');
+    const layouts = await page.locator('.lc-menu-item').evaluateAll((b) => b.map((x) => x.dataset.value));
+    check(layouts.join() === 'single,sideBySide,topBottom,split,splitTopBottom', `phone: the Before/After button lists the layouts (${layouts.join(' ')})`);
+    await page.tap('.lc-menu-item[data-value=split]');
+    await idle(page);
+    check((await state(page, '(s, app) => app.ui.beforeAfter === "split"')) && (await page.getAttribute('#floatLayoutBtn', 'aria-pressed')) === 'true', 'phone: and one of them shows the photo that way');
+    await page.tap('#floatLayoutBtn');
+    await page.tap('.lc-menu-item[data-value=single]');
+    await idle(page);
     // one Edit category at a time, picked in the row under it
     const cats = await page.locator('.lc-cat[role=tab]').evaluateAll((b) => b.map((x) => x.dataset.tab));
     check(['light', 'color', 'effects', 'detail', 'optics', 'calibration', 'profile'].every((c) => cats.includes(c)), `phone: the categories (${cats.join(', ')})`);
@@ -1014,14 +1041,14 @@ try {
     await page.tap('.strip-btn[data-panel=edit]');
     await idle(page);
     // Show Original on a phone: a tap shows it, the next tap the edit again; an edit meanwhile too
-    await page.tap('#topOriginalBtn');
+    await page.tap('#floatOriginalBtn');
     await idle(page);
     await page.waitForTimeout(300);
     check(await page.evaluate(() => window.photoGrading.ui.showOriginal && !document.querySelector('.pane-before').hidden), 'phone: a tap on Show Original shows the original, and it stays');
-    await page.tap('#topOriginalBtn');
+    await page.tap('#floatOriginalBtn');
     await idle(page);
     check(await page.evaluate(() => !window.photoGrading.ui.showOriginal), 'phone: the next tap shows the edit again');
-    await page.tap('#topOriginalBtn');
+    await page.tap('#floatOriginalBtn');
     await idle(page);
     await page.tap('.lc-cat.action >> nth=0');
     await idle(page);
@@ -1078,17 +1105,42 @@ try {
     // export on a phone: one tap, the default options, no dialog
     const [file] = await Promise.all([page.waitForEvent('download', { timeout: 90_000 }), page.tap('#exportBtn')]);
     check(!(await page.locator('#exportDialog').isVisible()) && file.suggestedFilename().endsWith('.jpg'), `phone: Export saves at once with the default options (${file.suggestedFilename()})`);
-    // full screen on a phone
-    // what the desktop's bar under the photo holds, in the top bar's More menu
+    // the rest of the desktop's bar under the photo, in the top bar's More menu
     await page.tap('#moreBtn');
     const more = await page.locator('.lc-menu-item').evaluateAll((b) => b.map((x) => x.dataset.value));
-    check(['layout:split', 'copy', 'paste', 'copyChoose', 'filmstrip', 'fullscreen', 'close'].every((v) => more.includes(v)), 'phone: the More menu has Before/After, copy and paste, the filmstrip, full screen and Close');
+    check(more.join() === 'copy,paste,copyChoose,close', `phone: the More menu has copy and paste and Close (${more.join(', ')})`);
     await page.screenshot({ path: `${OUT}/phone-more.png` });
-    await page.tap('.lc-menu-item[data-value=fullscreen]');
+    await page.tap('#moreBtn');
+    // full screen on a phone, from its button over the photo
+    await page.tap('#floatFullBtn');
     await idle(page);
-    check(await page.locator('#fullBar').isVisible(), 'phone: full screen has its controls');
+    check((await page.locator('#fullBar').isVisible()) && (await page.locator('#photoFloat').isHidden()), 'phone: full screen has its controls (and not the floating ones)');
     await page.screenshot({ path: `${OUT}/phone-fullscreen.png` });
     await page.tap('#fullExitBtn');
+    await idle(page);
+    // a second photo: the filmstrip, thumbnails only, and its button over the photo
+    await openPhoto(page, 'phone2.jpg', 'image/jpeg', await makeJpeg(page, 4032, 3024));
+    const film = await page.locator('#filmstrip').boundingBox();
+    check((await page.locator('#floatFilmBtn').isVisible()) && film && film.height < 70 && (await page.locator('.film-name').first().isHidden()), `phone: with two photos, a filmstrip of thumbnails only (${Math.round(film?.height)} px) and its button over the photo`);
+    const thumbs = await page.locator('.film-thumb canvas').evaluateAll((c) => c.map((x) => {
+      const r = x.getBoundingClientRect();
+      return Math.abs(r.width / r.height - x.width / x.height);
+    }));
+    check(thumbs.every((d) => d < 0.05), `phone: the thumbnails keep the photos' proportions (${thumbs.map((d) => d.toFixed(3)).join(', ')})`);
+    await page.tap('#floatFilmBtn');
+    await idle(page);
+    check(await page.locator('#filmstrip').isHidden(), 'phone: the filmstrip button hides it');
+    await page.tap('#floatFilmBtn');
+    await idle(page);
+    check(await page.locator('#filmstrip').isVisible(), 'and shows it again');
+    // held sideways: the panel at the side, the bar under the photo still floating over it
+    await page.setViewportSize({ width: 844, height: 390 });
+    await idle(page);
+    const side = { stage: await page.locator('#stage').boundingBox(), panel: await page.locator('#panel').boundingBox() };
+    check((await page.locator('.bottombar').isHidden()) && (await page.locator('#floatOriginalBtn').isVisible()) && side.panel.x >= side.stage.x + side.stage.width - 1 && side.stage.height >= 280,
+      `phone sideways: the panel at the side, the controls over the photo (photo ${Math.round(side.stage.width)}×${Math.round(side.stage.height)})`);
+    await page.screenshot({ path: `${OUT}/phone-landscape.png` });
+    await page.setViewportSize({ width: 390, height: 844 });
     await idle(page);
     check(errors.length === 0, `phone: no console errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
     await ctx.close();

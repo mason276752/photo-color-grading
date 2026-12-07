@@ -270,6 +270,8 @@ export class Stage {
       const p = this.pos(e);
       this.pointers.set(e.pointerId, p);
       o.setPointerCapture(e.pointerId);
+      // (phones) the controls floating over the photo step aside while it is touched
+      this.root.classList.add('touching');
       if (this.pointers.size === 2) {
         // a second finger: the tool's gesture gives way to a pinch
         if (this.gesture?.tool) this.app.tools.cancel(this.gesture.tool);
@@ -320,6 +322,7 @@ export class Stage {
     });
     const up = (e) => {
       this.pointers.delete(e.pointerId);
+      if (!this.pointers.size) this.root.classList.remove('touching');
       const gst = this.gesture;
       if (!gst) return;
       if (gst.pinch) {
@@ -339,6 +342,7 @@ export class Stage {
       const gst = this.gesture;
       if (gst?.tool) this.app.tools.cancel(gst.tool);
       this.pointers.delete(e.pointerId);
+      if (!this.pointers.size) this.root.classList.remove('touching');
       this.gesture = null;
       this.draw();
     });

@@ -55,17 +55,16 @@ export class Film {
     c.width = f.width;
     c.height = f.height;
     c.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(f.pixels.buffer, f.pixels.byteOffset, f.pixels.length), f.width, f.height), 0, 0);
-    const k = Math.min(1, 104 / f.width, 64 / f.height);
-    c.style.width = `${Math.round(f.width * k)}px`;
-    c.style.height = `${Math.round(f.height * k)}px`;
+    // (shown at the stylesheet's max-width / max-height, whichever holds it first: the phone's
+    // smaller cells keep the photo's proportions too)
   }
 
   // ------------------------------------------------------------ cells
 
   render(state) {
     const film = state?.film || [];
-    // (on a phone, a filmstrip of one photo would only take the photo's room)
-    this.root.hidden = !this.app.ui.filmstrip || film.length < (this.app.compact ? 2 : 1);
+    // (on a phone, either way up, a filmstrip of one photo would only take the photo's room)
+    this.root.hidden = !this.app.ui.filmstrip || film.length < (this.app.phoneChrome ? 2 : 1);
     const ids = film.map((c) => c.id);
     if (ids.join() !== this.order.join()) {
       for (const [id, c] of this.cells) if (!ids.includes(id)) c.item.remove(), this.cells.delete(id);
