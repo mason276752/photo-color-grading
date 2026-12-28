@@ -10,6 +10,7 @@ import {
   bandColor, checkbox, divider, dropdown, el, flyout, groupTabs, iconButton, padded, row, section, segmented, subTitle, textButton,
 } from '../widgets.js';
 import { controlSlider, oklch } from './common.js';
+import { pointColorBlock } from './point-color.js';
 import * as Profiles from './profiles.js';
 
 const BANDS = ['red', 'orange', 'yellow', 'green', 'aqua', 'blue', 'purple', 'magenta'];
@@ -78,6 +79,18 @@ export function render(app, root, { foot } = {}) {
       wb.classList.add('lc-pad');
       b.append(wb);
       app.bind((s) => wb.querySelector('.lc-dropdown').setValue(s.settings.wb?.mode || 'asShot'));
+      // the selector's options, under its row while it is armed (`wb_options`)
+      if (ui.tool === 'wbPicker') {
+        const sizes = [5, 11, 25, 51, 101].map((n) => [n, `${n} × ${n}`]);
+        const size = sizes.some(([n]) => n === ui.wbSampleSize) ? ui.wbSampleSize : 25;
+        const opts = el('div', 'lc-wb-options lc-pad');
+        opts.append(
+          checkbox(t('Show loupe'), ui.wbLoupe !== false, (on) => app.setUi({ wbLoupe: on })),
+          dropdown(sizes, size, (n) => app.setUi({ wbSampleSize: n }), { label: t('Sample size'), title: t('Sample size') }),
+          checkbox(t('Close after a pick'), ui.wbCloseAfterPick !== false, (on) => app.setUi({ wbCloseAfterPick: on })),
+        );
+        b.append(opts);
+      }
     },
     color: (b) => add(b, 'wb.temp', 'wb.tint', 'color.vibrance', 'color.saturation'),
     mixer: (b) => mixer(app, b),
@@ -270,7 +283,12 @@ function renderCompact(app, root, foot, { sections, bodies, parts, bw }) {
       root.append(off);
     }
     if (current === 'light') {
-      const top = row(el('span', 'grow'), opener('curve', 'curve'));
+      // the histogram's clipping warnings, which a phone has no room to show: both at once, as J
+      const clipping = () => !!(app.ui.clipShadows || app.ui.clipHighlights);
+      const clip = switchToggle(t('Clipping'), clipping(), (on) => app.setUi({ clipShadows: on, clipHighlights: on }));
+      clip.dataset.action = 'clipping';
+      app.bind(() => (clip.querySelector('input').checked = clipping()));
+      const top = row(clip, el('span', 'grow'), opener('curve', 'curve'));
       top.classList.add('lc-pad', 'lc-top-row');
       root.append(top);
       parts.light(root);
@@ -314,7 +332,7 @@ function renderCompact(app, root, foot, { sections, bodies, parts, bw }) {
       b.setAttribute('aria-selected', String(selected));
       b.setAttribute('aria-expanded', String(selected && !folded));
     }
-    b.innerHTML = svg(icon, 22);
+    b.innerHTML = svg(icon, 20);
     b.append(el('span', 'lc-cat-label', t(label)));
     b.addEventListener('click', onClick);
     return b;
@@ -653,45 +671,38 @@ function mixer(app, root) {
   }
 }
 
+// Point Color: the samples, the selected one's field and sliders (point-color.js, shared with a
+// mask's Point Color group).
 function pointColor(app, root) {
-  const { t, ui, state } = app;
-  const pcs = state.settings.point_colors || [];
-  const sel = Math.min(ui.pointColor, Math.max(0, pcs.length - 1));
-  const bar = el('div', 'lc-swatches lc-pad');
-  bar.append(iconButton('picker', t('Sample a colour on the photo'), () => app.setUi({ tool: ui.tool === 'pointColor' ? '' : 'pointColor' }), { active: ui.tool === 'pointColor', disabled: pcs.length >= 8 }));
-  pcs.forEach((p, i) => {
-    const s = el('button', 'lc-swatch square');
-    s.type = 'button';
-    s.style.setProperty('--c', oklch(p.lum, p.chroma, p.hue));
-    s.setAttribute('aria-pressed', String(i === sel));
-    s.setAttribute('aria-label', `${t('Point Color')} ${i + 1}`);
-    s.addEventListener('click', () => app.setUi({ pointColor: i }));
-    bar.append(s);
-  });
-  root.append(bar);
-  if (!pcs.length) {
-    root.append(el('p', 'lc-hint lc-pad', t('Pick a colour on the photo with the eyedropper.')));
-    return;
-  }
-  for (const k of ['hueShift', 'satShift', 'lumShift', 'variance']) root.append(controlSlider(app, `pointColor.${sel}.${k}`) || '');
-  root.append(subTitle(t('Range')));
-  for (const k of ['range', 'hueRange', 'satRange', 'lumRange']) root.append(controlSlider(app, `pointColor.${sel}.${k}`) || '');
-  root.append(row(
-    checkbox(t('Visualize range'), ui.pcVisualize, (on) => app.setUi({ pcVisualize: on }, { render: true })),
-    el('span', 'grow'),
-    textButton(t('Delete'), () => app.run('pointColor.delete', { index: sel })),
-  ));
-  root.lastChild.classList.add('lc-pad');
+  pointColorBlock(app, root);
 }
 
 // ------------------------------------------------------------------------------- colour grading
 
-const GRADING_TABS = [['3way', '3-Way', 'gradeAll'], ['shadows', 'Shadows', 'gradeShadows'], ['midtones', 'Midtones', 'gradeMidtones'], ['highlights', 'Highlights', 'gradeHighlights']];
+// (edit/grading.rs: Global is the whole picture's tint, not a tonal range, and stands a little apart)
+const GRADING_TABS = [['3way', '3-Way', 'gradeAll'], ['shadows', 'Shadows', 'gradeShadows'], ['midtones', 'Midtones', 'gradeMidtones'], ['highlights', 'Highlights', 'gradeHighlights'], ['global', 'Global', 'gradeGlobal']];
 
 function grading(app, root) {
   const { t, ui } = app;
-  const mode = ui.gradingMode;
-  const tabs = row(...GRADING_TABS.map(([k, label, icon]) => iconButton(icon, t(label), () => app.setUi({ gradingMode: k }), { active: k === mode })));
+  const mode = GRADING_TABS.some(([k]) => k === ui.gradingMode) ? ui.gradingMode : '3way';
+  const tabs = row(...GRADING_TABS.map(([k, label, icon]) => {
+    const b = iconButton(icon, t(label), () => app.setUi({ gradingMode: k }), { active: k === mode });
+    b.dataset.grading = k;
+    if (k === 'global') {
+      b.classList.add('lc-grade-global');
+      // a dot while the Global wheel has saturation or luminance, so a tint that came with an
+      // import is seen from the other tabs (`global_tab_marks`)
+      const mark = () => {
+        const v = app.state.values;
+        const edited = (v['grading.global.sat'] ?? 0) !== 0 || (v['grading.global.lum'] ?? 0) !== 0;
+        b.classList.toggle('edited', edited);
+        b.setAttribute('aria-description', edited ? t('Changed') : '');
+      };
+      mark();
+      app.bind(mark);
+    }
+    return b;
+  }));
   tabs.classList.add('lc-pad');
   root.append(tabs);
   if (mode === '3way') {
@@ -705,7 +716,8 @@ function grading(app, root) {
     root.append(box);
     for (const p of ['hue', 'sat', 'lum']) root.append(controlSlider(app, `grading.${mode}.${p}`) || '');
   }
-  for (const id of ['grading.blending', 'grading.balance']) root.append(controlSlider(app, id) || '');
+  // Blending and Balance shape the tonal ranges; neither changes the Global wheel
+  if (mode !== 'global') for (const id of ['grading.blending', 'grading.balance']) root.append(controlSlider(app, id) || '');
 }
 
 let DISC = new Map();
@@ -814,6 +826,32 @@ function wheel(app, range, label, size) {
   c.addEventListener('pointerup', up);
   c.addEventListener('pointercancel', up);
   c.addEventListener('dblclick', () => app.run('develop.set', { values: { [hueId]: 0, [satId]: 0 } }));
+  // focused, the arrows nudge it (`nudge_wheel`): Left / Right turn the hue by 1°, Up / Down the
+  // saturation by 1; Shift: 5
+  c.tabIndex = 0;
+  // (key repeats come faster than the engine answers: each steps from the one before, not from the
+  // state, until the state has caught up)
+  let keyed = null;
+  c.addEventListener('keydown', (e) => {
+    const step = e.shiftKey ? 5 : 1;
+    const v = app.state.values;
+    const fresh = keyed && performance.now() - keyed.at < 1000;
+    const hue = fresh ? keyed.hue : Number.isFinite(v[hueId]) ? v[hueId] : 0;
+    const sat = fresh ? keyed.sat : Number.isFinite(v[satId]) ? v[satId] : 0;
+    let next = null;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') next = { hue: (((Math.round(hue + (e.key === 'ArrowRight' ? step : -step))) % 360) + 360) % 360, sat };
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') next = { hue, sat: Math.min(100, Math.max(0, Math.round(sat + (e.key === 'ArrowUp' ? step : -step)))) };
+    if (!next) return;
+    e.preventDefault();
+    e.stopPropagation();
+    keyed = { ...next, at: performance.now() };
+    const values = {};
+    if (next.hue !== hue) values[hueId] = next.hue;
+    if (next.sat !== sat) values[satId] = next.sat;
+    if (Object.keys(values).length) app.run('develop.set', { values }, { slot: `wheel:${range}`, merge: (a, b) => ({ values: { ...a.values, ...b.values } }) });
+  });
+  c.addEventListener('blur', () => (keyed = null));
+  c.addEventListener('pointerdown', () => (keyed = null));
   return box;
 }
 

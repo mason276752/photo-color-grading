@@ -19,6 +19,7 @@ import * as History from './panels/history.js';
 import * as Presets from './panels/presets.js';
 import * as Keywords from './panels/keywords.js';
 import * as Info from './panels/info.js';
+import * as Negative from './panels/negative.js';
 import { ProfileThumbs } from './panels/profiles.js';
 
 const $ = (id) => document.getElementById(id);
@@ -37,6 +38,8 @@ const PANELS = {
   presets: { icon: 'presets', tip: 'Presets', shortcut: 'presets', module: Presets, render: Presets.render },
   keywords: { icon: 'tag', tip: 'Keywords', shortcut: 'keywords', module: Keywords, render: Keywords.render },
   info: { icon: 'info', tip: 'Info', shortcut: 'info', module: Info, render: Info.render },
+  // (not on the strip, as in LightCraft: Photo ▸ Convert Negative opens it)
+  negative: { icon: 'sliders', tip: 'Convert Negative', module: Negative, render: Negative.render },
 };
 // (as LightCraft's strip: Presets and Edit, the tools, Versions and History; Keywords and Info at its foot)
 const STRIP = [['presets', 'edit'], ['crop', 'remove', 'masking', 'redeye'], ['versions', 'history'], ['keywords', 'info']];
@@ -60,6 +63,9 @@ const UI_DEFAULTS = {
   gradingMode: '3way',
   pointColor: 0,
   pcVisualize: false,
+  // the selected mask's Point Color sample, and its open slider groups (mask_layout.rs; Light at first)
+  maskPointColor: 0,
+  maskGroups: ['maskLight'],
   eye: 0,
   eyePet: false,
   removeMode: 'heal',
@@ -89,6 +95,20 @@ const UI_DEFAULTS = {
   // the profile browser in the Edit panel's place (desktops), and its groups folded shut
   profileBrowser: false,
   profileGroupsClosed: [],
+  // Remove ▸ Find Film Defects: search the whole scan or the crop; the sensitivity once moved
+  filmDefectCrop: false,
+  filmDefectSensitivity: null,
+  // the White Balance Selector's options: the loupe, the square it samples (pixels of a 2560 px
+  // source), whether it puts itself away after a pick
+  wbLoupe: true,
+  wbSampleSize: 25,
+  wbCloseAfterPick: true,
+  // the clipping warnings on the photo (J; the histogram's corner buttons each its own end)
+  clipShadows: false,
+  clipHighlights: false,
+  // Convert Negative's Crop to Frame: the film format and the method that finds the frame
+  filmFormat: 'auto',
+  frameMethod: 'auto',
 };
 
 function loadUi() {
@@ -164,7 +184,7 @@ const app = {
     saveUi();
     const relayout = ['panel', 'beforeAfter', 'showOriginal', 'filmstrip', 'fullscreen'].some((k) => k in patch && patch[k] !== before[k]);
     if ('filmstrip' in patch) this.film.render(this.state);
-    const overlay = ['maskOverlayOn', 'maskView', 'visualizeSpots', 'spotsThreshold', 'pcVisualize', 'mixerTab'].some((k) => k in patch);
+    const overlay = ['maskOverlayOn', 'maskView', 'visualizeSpots', 'spotsThreshold', 'pcVisualize', 'mixerTab', 'clipShadows', 'clipHighlights'].some((k) => k in patch);
     renderPanel(true);
     renderStrip();
     renderBars();
@@ -180,6 +200,11 @@ const app = {
     const ui = this.ui;
     const s = this.state;
     if (!s?.photo || ui.fullscreen) return null;
+    // Blending previewed at full saturation changes the render itself (`saturatedGrading`): nothing over it
+    if (this.previewBlending()) return null;
+    // Lightroom's temporary previews, Alt held while a slider is dragged: clipping, greyscale,
+    // sharpening detail or mask, a Color Mixer band's range (`Overlay::for_control`)
+    if (ui.panel === 'edit' && this.altHeld && this.dragging && this.specFor(this.dragging)?.altPreview) return { kind: 'control', id: this.dragging };
     // a slider at work: the effect shows, not the overlay (it returns afterwards)
     const adjusting = !!this.dragging;
     if (ui.panel === 'masking' && !adjusting) {
@@ -195,7 +220,24 @@ const app = {
     if (ui.panel === 'edit' && ui.pcVisualize && this.flyoutOpen('mixer') && ui.mixerTab === 'point' && s.settings.treatment !== 'bw' && (s.settings.point_colors || []).length) {
       return { kind: 'pointColor', index: Math.min(ui.pointColor, s.settings.point_colors.length - 1) };
     }
+    // the clipping warnings (J): clipped highlights red, clipped shadows blue, on the photo itself
+    if (ui.clipShadows || ui.clipHighlights) return { kind: 'clipWarnings', shadows: !!ui.clipShadows, highlights: !!ui.clipHighlights };
     return null;
+  },
+  // Whether Color Grading's Blending is dragged with Alt held: the render shows the grading at
+  // full saturation, to see where each range reaches (`preview_blending`).
+  previewBlending() {
+    return this.ui.panel === 'edit' && !this.ui.fullscreen && !!this.altHeld && this.dragging === 'grading.blending';
+  },
+  // J: both warnings on, or off when any shows; `which`: that end alone (`view.clipping`).
+  toggleClipping(which) {
+    const u = this.ui;
+    if (which === 'shadows') this.setUi({ clipShadows: !u.clipShadows });
+    else if (which === 'highlights') this.setUi({ clipHighlights: !u.clipHighlights });
+    else {
+      const on = !(u.clipShadows || u.clipHighlights);
+      this.setUi({ clipShadows: on, clipHighlights: on });
+    }
   },
 
   // Full Screen Preview (F, `view.fullScreenPreview`): the photo alone on black, fitted, no tool;
@@ -228,10 +270,87 @@ const app = {
     }, 2600);
   },
 
+  // The crop's own aspect list (saved ratios, hidden built-ins) is the session's; the page keeps
+  // it in the browser, as LightCraft's apps keep it in ui.json, and gives it back on each start.
+  saveCropAspects() {
+    return this.run('host.cropAspects', {}, { query: true }).then((list) => {
+      try {
+        localStorage.setItem('pcg:cropAspects', JSON.stringify(list));
+      } catch {
+        // (storage full or off: the list lasts this visit)
+      }
+      return list;
+    });
+  },
+  restoreCropAspects() {
+    let kept = null;
+    try {
+      kept = JSON.parse(localStorage.getItem('pcg:cropAspects') || 'null');
+    } catch {
+      kept = null;
+    }
+    if (kept) return this.run('host.cropAspects', { set: kept }, { query: true, quiet: true }).catch(() => {});
+  },
+  // A message over the photo while the worker is busy with a long command ('' takes it away).
+  busy(text) {
+    busy(text);
+  },
   // Auto (Shift+A): LightCraft's automatic settings for the photo.
   autoSettings() {
     this.run('develop.auto');
     this.toast(t('Auto settings applied'));
+  },
+  // Photo ▸ Auto Fix (Alt+Shift+A, `develop.autoFix`): Auto Settings and a clear colour cast taken
+  // out with the automatic white balance, in one undo step, on every selected photo it can read.
+  autoFix() {
+    this.run('develop.autoFix', {}).then((r) => {
+      const left = (r?.skipped || r?.unreadable || r?.failed || []).length;
+      this.toast(left ? tf('Auto Fix applied; {} photo(s) could not be read', {}, left) : t('Auto Fix applied'));
+    }).catch(() => {});
+  },
+  // Photo ▸ Convert Negative (`photo.convertNegative`): the selected frames that aren't converted
+  // and measured yet are, each on its own scan, in one undo step; then its panel opens.
+  convertNegative() {
+    if (!this.state?.photo) return;
+    this.run('host.convertNegative', {}).then((r) => {
+      const why = typeof r?.notMeasured === 'string' ? r.notMeasured : Array.isArray(r?.notMeasured) ? r.notMeasured.length : null;
+      if (why != null) this.toast(typeof why === 'number' ? tf('{} frame(s) could not be measured', {}, why) : `${t('The scan could not be measured, so the film preset’s levels are used')}: ${why}`, 6000);
+    }).catch(() => {});
+    if (this.ui.panel !== 'negative') this.showPanel('negative');
+  },
+  // Photo ▸ Update to Current Process (`develop.updateProcess`): the selected photos on an older
+  // rendering process move to the current one, one undo step (their look can change).
+  updateProcess() {
+    this.run('develop.updateProcess', {}).then((r) => r?.changed && this.toast(tf('Updated {} photo(s) to the current process', {}, r.changed))).catch(() => {});
+  },
+  // LightCraft's Photo menu, what this page has of it: [value, label, disabled, keys].
+  photoMenuItems() {
+    const s = this.state;
+    const k = (id) => (touchOnly() ? '' : keyText(this.keysOf(id)));
+    return [
+      ['auto', t('Auto Settings'), false, k('auto')],
+      ['autoFix', t('Auto Fix'), false, k('autoFix')],
+      ['bw', t('Convert to Black & White'), false, k('bw')],
+      ['negative', t('Convert Negative'), false, ''],
+      { divider: true },
+      ['rotateLeft', t('Rotate Left'), false, ''],
+      ['rotateRight', t('Rotate Right'), false, ''],
+      ['flipH', t('Flip Horizontal'), false, ''],
+      ['flipV', t('Flip Vertical'), false, ''],
+      { divider: true },
+      ['updateProcess', t('Update to Current Process'), !s?.photo?.processOutdated, ''],
+    ];
+  },
+  photoMenu(v) {
+    if (v === 'auto') this.autoSettings();
+    else if (v === 'autoFix') this.autoFix();
+    else if (v === 'bw') this.run('develop.treatment', {});
+    else if (v === 'negative') this.convertNegative();
+    else if (v === 'rotateLeft') this.run('photo.rotateLeft');
+    else if (v === 'rotateRight') this.run('photo.rotateRight');
+    else if (v === 'flipH') this.run('photo.flipHorizontal');
+    else if (v === 'flipV') this.run('photo.flipVertical');
+    else if (v === 'updateProcess') this.updateProcess();
   },
 
   // A new linear or radial gradient mask (L, R), as its Masking tile makes one.
@@ -384,6 +503,7 @@ const app = {
     }
     this.histogramBins = bins;
     drawHistogram(bins);
+    clipButtons(bins);
     this.onHistogram?.();
   },
 };
@@ -450,6 +570,8 @@ function renderPanel(force = false) {
   // phone editors have them: the panel under it keeps only the controls
   const tabs = app.compact && app.ui.panel === 'edit' ? root.querySelector('.lc-subtabs') : null;
   $('stageTabs').replaceChildren(...(tabs ? [tabs] : []));
+  // (the photo keeps clear of the tabs' band when it has the height to spare: view.js imageRect)
+  if (app.phoneChrome) app.stage?.place();
   body.replaceChildren(root);
   // (another Edit category starts at its top too)
   body.scrollTop = app.compact && app.ui.panel === 'edit' && shownTab !== app.ui.editTab ? 0 : scroll;
@@ -496,6 +618,7 @@ const LAYOUTS = [['single', 'Off'], ['sideBySide', 'Side by Side', 'sideBySide']
 function renderBars() {
   const s = app.state;
   const has = !!s?.photo;
+  clipButtons(app.histogramBins);
   $('fileName').textContent = has ? s.photo.name : '';
   $('closeBtn').hidden = !has;
   $('undoBtn').disabled = !has || !s.tools?.canUndo;
@@ -504,6 +627,7 @@ function renderBars() {
   $('originalBtn').disabled = !has;
   $('originalBtn').setAttribute('aria-pressed', String(app.ui.showOriginal));
   $('moreBtn').disabled = !has;
+  $('photoBtn').disabled = !has;
   $('topOriginalBtn').disabled = !has;
   $('topOriginalBtn').setAttribute('aria-pressed', String(app.ui.showOriginal));
   for (const id of ['layoutDrop', 'fullLayoutDrop']) {
@@ -538,14 +662,27 @@ function buildBars() {
   // the panels the phone's row of tools leaves out (Versions, History, Keywords, Info), and Close.
   $('topOriginalBtn').innerHTML = svg('original', 20);
   setTip($('topOriginalBtn'), t('Show Original'), app.keysOf('showOriginal'), { name: true });
+  $('clipShadowsBtn').innerHTML = svg('chevronDown', 14);
+  $('clipHighlightsBtn').innerHTML = svg('chevronDown', 14);
+  $('clipShadowsBtn').addEventListener('click', () => app.toggleClipping('shadows'));
+  $('clipHighlightsBtn').addEventListener('click', () => app.toggleClipping('highlights'));
+  $('photoBtn').textContent = t('Photo');
+  $('photoBtn').addEventListener('click', () => openMenu($('photoBtn'), app.photoMenuItems(), [], (v) => app.photoMenu(v)));
   $('moreBtn').innerHTML = svg('more', 20);
   setTip($('moreBtn'), t('More'), null, { name: true });
+  // (as short as a phone's screen allows: the Photo menu and the Before/After layouts each open a
+  // menu of their own, in More's place; the Photo menu first, as LightCraft's menu bar has it)
+  const subMenu = (which) => {
+    if (which === 'photo') openMenu($('moreBtn'), app.photoMenuItems(), [], (v) => app.photoMenu(v));
+    else openMenu($('moreBtn'), LAYOUTS.map(([k, l]) => [k, t(l)]), app.ui.beforeAfter, (v) => app.setUi({ beforeAfter: v }));
+  };
   $('moreBtn').addEventListener('click', () => {
     const s = app.state;
     const many = (s?.film || []).length > 1;
+    const layout = t(LAYOUTS.find(([k]) => k === app.ui.beforeAfter)?.[1] || 'Off');
     const items = [
-      { group: t('Before/After'), items: LAYOUTS.map(([k, l]) => [`layout:${k}`, t(l)]) },
-      { divider: true },
+      ['sub:photo', `${t('Photo')}  ›`, !s?.photo],
+      ['sub:layout', `${t('Before/After')}: ${layout}  ›`],
       ['filmstrip', t('Filmstrip'), !many],
       ['fullscreen', t('Full Screen Preview')],
       { divider: true },
@@ -557,9 +694,9 @@ function buildBars() {
       { divider: true },
       ['close', t('Close')],
     ];
-    const on = [`layout:${app.ui.beforeAfter}`, `panel:${app.ui.panel}`, ...(app.ui.filmstrip && many ? ['filmstrip'] : [])];
+    const on = [`panel:${app.ui.panel}`, ...(app.ui.filmstrip && many ? ['filmstrip'] : [])];
     openMenu($('moreBtn'), items, on, (v) => {
-      if (v.startsWith('layout:')) app.setUi({ beforeAfter: v.slice(7) });
+      if (v.startsWith('sub:')) subMenu(v.slice(4));
       else if (v.startsWith('panel:')) app.togglePanel(v.slice(6));
       else if (v === 'filmstrip') app.setUi({ filmstrip: !app.ui.filmstrip });
       else if (v === 'fullscreen') app.setFullscreen(true);
@@ -631,6 +768,29 @@ function buildBars() {
     orig.addEventListener('contextmenu', (e) => e.preventDefault());
   }
   $('exportBtn').addEventListener('click', openExport);
+}
+
+// The clipping buttons: pressed while their end's warnings show; lit while this preview clips
+// there (more than 0.3 % of its pixels at the end of any channel).
+function clipButtons(bins) {
+  const u = app.ui;
+  const has = !!app.state?.photo;
+  let total = 0;
+  if (bins) for (let i = 0; i < 256; i++) total += bins[3][i];
+  const at = (i) => (bins && total ? Math.max(bins[0][i], bins[1][i], bins[2][i]) / total : null);
+  for (const [id, end, label, on, share] of [
+    ['clipShadowsBtn', 'shadows', 'Shadow clipping', u.clipShadows, at(0)],
+    ['clipHighlightsBtn', 'highlights', 'Highlight clipping', u.clipHighlights, at(255)],
+  ]) {
+    const b = $(id);
+    b.disabled = !has;
+    b.setAttribute('aria-pressed', String(!!on));
+    b.classList.toggle('clipped', share != null && share > 0.003);
+    const click = t(end === 'shadows' ? (on ? 'Click to hide clipping warnings for shadows.' : 'Click to show clipping warnings for shadows.') : on ? 'Click to hide clipping warnings for highlights.' : 'Click to show clipping warnings for highlights.');
+    const status = t(share == null ? 'Histogram not yet available.' : share > 0.003 ? 'Clipping detected in this preview.' : 'No clipping detected in this preview.');
+    b.title = `${t(label)}\n${click}\n${status}${touchOnly() ? '' : ` (${keyText(app.keysOf('clipping'))})`}`;
+    b.setAttribute('aria-label', t(label));
+  }
 }
 
 function drawHistogram(bins) {
@@ -995,6 +1155,8 @@ const SHORTCUTS = {
   keywords: ['K', editing, togglePanel('keywords')],
   info: ['I', editing, togglePanel('info')],
   auto: ['Shift+A', editing, () => app.autoSettings()],
+  autoFix: ['Alt+Shift+A', editing, () => app.autoFix()],
+  clipping: ['J', has, () => app.toggleClipping()],
   bw: ['V', editing, () => app.run('develop.treatment', {})],
   reset: ['Cmd+Shift+R', editing, () => app.run('develop.reset', {})],
   wbPicker: ['W', editing, () => app.showPanel('edit', { tool: app.ui.tool === 'wbPicker' ? '' : 'wbPicker' })],
@@ -1022,6 +1184,70 @@ const SHORTCUTS = {
 
 function wireInput() {
   let pendingPaste = 0;
+  // Alt (Option) held: a slider dragged meanwhile shows its preview (overlayFor), on and off as
+  // the key goes down and up mid-drag
+  // On a touch screen a second finger does it (anywhere, the photo say), as the phone editors show
+  // the clipping while Whites or Blacks is dragged.
+  let altKey = false, altTouch = false;
+  const alt = () => {
+    const held = altKey || altTouch;
+    if (app.altHeld === held) return;
+    app.altHeld = held;
+    if (app.dragging && app.ui.panel === 'edit') app.engine.invalidate();
+  };
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Alt') {
+      altKey = true;
+      alt();
+      // (Windows: a lone Alt would focus the browser's menu bar in the middle of the drag)
+      if (app.dragging) e.preventDefault();
+    }
+  }, true);
+  document.addEventListener('keyup', (e) => {
+    if (e.key !== 'Alt') return;
+    altKey = false;
+    alt();
+  }, true);
+  window.addEventListener('blur', () => {
+    altKey = altTouch = false;
+    alt();
+  });
+  // (touch) the fingers down, for that; and while one is on a control in the panel (a slider, a
+  // wheel, the curve), the bars over the photo step aside, as they do while the photo is touched
+  const fingers = new Set();
+  document.addEventListener('pointerdown', (e) => {
+    if (e.pointerType !== 'touch') return;
+    fingers.add(e.pointerId);
+    if (fingers.size >= 2 && app.dragging) {
+      altTouch = true;
+      alt();
+    }
+    if (app.phoneChrome && e.target.closest?.('#panel input[type=range], #panel .lc-wheel, #panel .lc-curve, #panel .lc-pc-field, #panel .lc-dial')) document.body.classList.add('adjusting');
+  }, true);
+  const lift = (e) => {
+    if (!fingers.delete(e.pointerId)) return;
+    if (fingers.size < 2 && altTouch) {
+      altTouch = false;
+      alt();
+    }
+    if (!fingers.size) document.body.classList.remove('adjusting');
+  };
+  window.addEventListener('pointerup', lift, true);
+  window.addEventListener('pointercancel', lift, true);
+  // the mouse's side buttons, Back / Forward: the previous / next photo (`library.previous` /
+  // `library.next` in shortcuts.rs), never the browser's history (the page would be left)
+  document.addEventListener('mouseup', (e) => {
+    if ((e.button !== 3 && e.button !== 4) || (e.buttons & 3)) return;
+    e.preventDefault();
+    if (has() && !e.target.closest?.('input, textarea, dialog')) step(e.button === 3 ? -1 : 1);
+  });
+  document.addEventListener('mousedown', (e) => (e.button === 3 || e.button === 4) && e.preventDefault());
+  // (a key pressed while the page wasn't focused: the pointer's own state says it)
+  document.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'touch' || altKey === !!e.altKey) return;
+    altKey = !!e.altKey;
+    alt();
+  }, { passive: true, capture: true });
   document.addEventListener('keydown', (e) => {
     const typing = e.target.closest?.('input:not([type=range]):not([type=checkbox]), select, textarea, dialog, .lc-menu');
     if (matches(e, 'Cmd+O')) {
@@ -1131,6 +1357,9 @@ async function start() {
   wireTooltips();
   app.tools = new Tools(app);
   app.stage = new Stage(app, $('stage'));
+  // the histogram drawn again as soon as it is shown or resized (a phone turned sideways), not at
+  // the next frame
+  new ResizeObserver(() => app.histogramBins && drawHistogram(app.histogramBins)).observe($('histogram'));
   app.film = new Film(app);
   app.profiles = new ProfileThumbs(app, 'profile');
   app.presetThumbs = new ProfileThumbs(app, 'preset');
@@ -1153,6 +1382,7 @@ async function start() {
       console.error(msg);
       app.toast(t('The editor stopped unexpectedly and was restarted.'), 6000);
       await app.engine.start();
+      app.restoreCropAspects();
       // reopen this visit's photos once (a decoder that took the editor down: with the browser's
       // decoder); photos that take it down again stay closed
       const again = visitFiles.map((v) => v.file).filter((f) => !crashedOn.has(f));
@@ -1175,6 +1405,7 @@ async function start() {
     app.catalog = await app.engine.start();
     for (const c of [...app.catalog.controls, ...app.catalog.indexed]) app.specs.set(c.id, c);
     app.engine.more = () => app.film.more() || app.profiles.more() || app.presetThumbs.more();
+    app.restoreCropAspects();
     // everything LightCraft imports (its own list), AVIF through the browser's decoder, and image/*
     // so phones offer their photo library
     $('fileInput').accept = ['image/*', 'image/heic', 'image/heif', 'image/avif', app.catalog.accept, '.avif', '.AVIF'].filter(Boolean).join(',');

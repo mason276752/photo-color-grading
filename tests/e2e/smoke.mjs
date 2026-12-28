@@ -154,7 +154,8 @@ try {
     await dragSlider(page, 'light.exposure', 0.75);
     await idle(page);
     check(sum(await means(page)) > sum(base) + 30, 'dragging Exposure brightens the photo');
-    check(await state(page, '(s) => s.history.history.length === 1 && s.history.history[0] === "Exposure"'), 'the whole drag is one history step');
+    // (History starts with the Import step: the photo as it came in)
+    check(await state(page, '(s) => s.history.history.length === 2 && s.history.history[0] === "Import" && s.history.history[1] === "Exposure"'), 'the whole drag is one history step');
     await page.click('#undoBtn');
     await idle(page);
     check(Math.abs(sum(await means(page)) - sum(base)) < 6, 'undo restores the photo');
@@ -181,7 +182,7 @@ try {
       await idle(page);
       const fine = await exposure();
       check(Math.abs(fine - 100 * perPx * 0.1) <= step * 1.01 && fine > 0, `slider: Shift-drag moves a tenth as far (${fine.toFixed(2)} EV for 100 px, ${(100 * perPx).toFixed(2)} without Shift)`);
-      check(await state(page, '(s) => s.history.history.length === 1 && s.history.history[0] === "Exposure"'), 'slider: the fine drag is one history step');
+      check(await state(page, '(s) => s.history.history.length === 2 && s.history.history[1] === "Exposure"'), 'slider: the fine drag is one history step');
       await page.click('#undoBtn');
       await idle(page);
       // a slow drag: every single-pixel move is less than a step, yet they add up
@@ -460,11 +461,17 @@ try {
     // masking, as LightCraft's loupe: a radial gradient appears, its pin moves it, a handle
     // resizes it; the overlay shows until the mask has settings
     await strip(page, 'masking');
+    // (as LightCraft since #2311: the tile picks the tool, and a drag on the photo draws the gradient,
+    // centred where it begins with a corner where it ends)
     await page.click('.lc-tile[data-kind=radial]');
+    check(await state(page, '(s, app) => app.ui.tool === "draw:radial" && !(s.settings.masks || []).length'), 'the Radial tile picks the gradient tool, nothing made yet');
+    await drag(page, await at(page, 0.5, 0.5), await at(page, 0.7, 0.62), 10);
     await idle(page);
     const radial = () => state(page, '(s) => s.settings.masks[0].components[0].shape');
     const r0 = await radial();
-    check(r0.kind === 'radial' && r0.rx > 0.05, 'the Radial tile adds a radial gradient');
+    check(r0.kind === 'radial' && r0.rx > 0.05 && Math.abs(r0.center.x - 0.5) < 0.01 && Math.abs(r0.center.y - 0.5) < 0.01, `a drag on the photo draws a radial gradient from its centre (${r0.center.x.toFixed(2)}, ${r0.center.y.toFixed(2)}, rx ${r0.rx.toFixed(2)})`);
+    const drawn = await state(page, '(s, app) => [app.ui.tool, s.history.history.slice(-3), s.history.cursor, s.history.history.length]');
+    check(drawn[0] === '' && drawn[1].at(-1) === 'Add Mask' && drawn[2] === drawn[3] - 1, `as one step, the tool put down (${JSON.stringify(drawn)})`);
     check(await page.evaluate(() => window.photoGrading.overlayFor()?.kind === 'mask'), 'a mask without settings shows its overlay');
     await drag(page, await at(page, r0.center.x, r0.center.y), await at(page, r0.center.x - 0.15, r0.center.y + 0.05));
     await idle(page);
@@ -494,10 +501,15 @@ try {
     await page.press('body', 'o');
     await idle(page);
 
-    // a linear gradient: a drag anywhere moves it
+    // a linear gradient, drawn from where the drag begins (full effect) to where it ends; ⇧ keeps
+    // it level; then a drag anywhere moves it
     await page.click('.lc-tile[data-kind=linear]');
+    await page.keyboard.down('Shift');
+    await drag(page, await at(page, 0.6, 0.3), await at(page, 0.85, 0.34), 10);
+    await page.keyboard.up('Shift');
     await idle(page);
     const l0 = await state(page, '(s) => s.settings.masks[1].components[0].shape');
+    check(l0.kind === 'linear' && Math.abs(l0.start.x - 0.6) < 0.01 && Math.abs(l0.end.x - 0.85) < 0.01 && Math.abs(l0.end.y - l0.start.y) < 1e-6, 'a drag draws a linear gradient, ⇧ keeping it level');
     await drag(page, await at(page, 0.85, 0.15), await at(page, 0.85, 0.25));
     await idle(page);
     const l1 = await state(page, '(s) => s.settings.masks[1].components[0].shape');
@@ -547,7 +559,8 @@ try {
       app.run('develop.set', { control: 'geometry.vertical', value: 60 });
       app.run('develop.set', { control: 'optics.distortion', value: 60 });
     });
-    await page.click('.lc-tile[data-kind=radial]');
+    // (placed at once from the keyboard, as the R key does)
+    await page.press('body', 'r');
     await idle(page);
     await page.evaluate(() => {
       const app = window.photoGrading;
@@ -724,6 +737,147 @@ try {
       check(/Edit \((E|E)\)/.test(tip ?? '') || tip === null, 'the Edit button still names its key');
     }
 
+    // ---- LightCraft's newer features
+    {
+      await strip(page, 'edit');
+      // the Photo menu: Convert Negative converts and measures the frame, and opens its panel
+      await page.click('#photoBtn');
+      const items = await page.locator('.lc-menu-item').evaluateAll((b) => b.map((x) => x.dataset.value));
+      check(['autoFix', 'negative', 'updateProcess'].every((v) => items.includes(v)), `the Photo menu offers Auto Fix, Convert Negative, Update to Current Process (${items.join(', ')})`);
+      await page.click('.lc-menu-item[data-value=negative]');
+      await idle(page);
+      check(await state(page, '(s, app) => app.ui.panel === "negative" && s.settings.negative.enabled && !!s.settings.negative.measured'), 'Convert Negative converts the frame, measured on its own scan, and opens its panel');
+      check((await page.locator('[data-control="negative.exposure"]').count()) === 1, 'its Simple sliders are LightCraft controls');
+      await page.click('[data-mode=advanced]');
+      await idle(page);
+      check((await page.locator('[data-control="negative.highlightHue"]').count()) === 1 && (await page.locator('[data-tool=negGray]').count()) === 1, 'Advanced adds the toning sliders and the Film Base / Gray Point selectors');
+      await page.click('[data-tool=negGray]');
+      const g = await at(page, 0.5, 0.5);
+      await page.mouse.click(g.x, g.y);
+      await idle(page);
+      check(await state(page, '(s, app) => Array.isArray(s.settings.negative.gray) && app.ui.tool === ""'), 'the Gray Point selector picks a point of the scan');
+      await page.screenshot({ path: `${OUT}/negative.png` });
+      await strip(page, 'remove');
+      check((await page.locator('[data-action=findFilmDefects]').count()) === 1, 'Remove offers Find Film Defects on a converted negative');
+      await page.evaluate(() => window.photoGrading.run('develop.negative', { on: false }));
+      await idle(page);
+      await strip(page, 'remove');
+      check((await page.locator('[data-action=findFilmDefects]').count()) === 0, 'and not on a positive');
+      await strip(page, 'edit');
+
+      // Color Grading's Global tab: its wheel, no Blending, a dot from the other tabs once set
+      await flyout(page, 'grading');
+      await page.click('[data-grading=global]');
+      check((await page.locator('[data-control="grading.global.sat"]').count()) === 1 && (await page.locator('[data-control="grading.blending"]').count()) === 0, 'the Global tab has its wheel, without Blending and Balance');
+      const gw = await page.locator('.lc-wheel canvas').first();
+      await gw.focus();
+      for (let i = 0; i < 3; i++) await page.keyboard.press('Shift+ArrowUp');
+      await idle(page);
+      check(await state(page, '(s) => s.values["grading.global.sat"] === 15'), 'a focused wheel: Shift+Up raises the saturation by 5');
+      await page.click('[data-grading="3way"]');
+      check(await page.locator('.lc-grade-global.edited').count() === 1, 'the Global tab shows a dot while its wheel is set');
+      await flyout(page, 'grading');
+
+      // Point Color's field: a drag on it shifts hue and saturation, one step
+      await flyout(page, 'mixer');
+      await page.evaluate(() => window.photoGrading.setUi({ mixerTab: 'point' }));
+      await page.click('[data-tool=pointColor]');
+      const pc = await at(page, 0.7, 0.35);
+      await page.mouse.click(pc.x, pc.y);
+      await idle(page);
+      await until(page, '() => !!document.querySelector(".lc-pc-plot")', 'the Point Color field shows');
+      const field = await page.locator('.lc-pc-plot').boundingBox();
+      const lumStrip = await page.locator('.lc-pc-strip').boundingBox();
+      check(field.width > 150 && lumStrip.width < 40 && lumStrip.x > field.x + field.width, `the field takes the row, the luminance strip beside it (${Math.round(field.width)} px, ${Math.round(lumStrip.width)} px)`);
+      const before = await state(page, '(s) => s.history.history.length');
+      await drag(page, { x: field.x + field.width / 2, y: field.y + field.height / 2 }, { x: field.x + field.width * 0.8, y: field.y + field.height * 0.25 });
+      await idle(page);
+      const shifted = await state(page, '(s) => s.settings.point_colors[0]');
+      check(shifted.hue_shift > 40 && shifted.sat_shift > 30, `dragging on the field shifts the sample's hue and saturation (${shifted.hue_shift}, ${shifted.sat_shift})`);
+      check(await state(page, `(s) => s.history.history.length === ${before} + 1`), 'as one undo step');
+      const painted = await page.evaluate(() => {
+        const c = document.querySelector('.lc-pc-plot');
+        const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+        const a = [...d.slice(0, 3)], b = [...d.slice((c.width - 1) * 4, (c.width - 1) * 4 + 3)];
+        return Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
+      });
+      check(painted > 30, `the field is painted with the colours the shifts make (${painted})`);
+      await page.screenshot({ path: `${OUT}/point-color-field.png` });
+      await flyout(page, 'mixer');
+
+      // a mask: its groups with their eyes, grain, its own Point Color; Delete All Masks
+      await strip(page, 'masking');
+      await page.press('body', 'r');
+      await idle(page);
+      check((await page.locator('[data-section=maskLight]').count()) === 1 && (await page.locator('[data-section=maskPointColor]').count()) === 1, 'a mask\'s sliders are in Light, Color, Effects, Detail and Point Color groups');
+      await page.click('[data-section=maskEffectsGroup] .lc-section-btn');
+      await idle(page);
+      await dragSlider(page, 'mask.grain', 0.5);
+      await idle(page);
+      check(await state(page, '(s) => s.settings.masks.at(-1).adjust.grain > 30'), 'a mask adds grain');
+      // (the eye shows while the pointer is on the group's header, as LightCraft's)
+      await page.hover('[data-section=maskLight] .lc-section-head');
+      await page.click('[data-section=maskLight] .lc-eye');
+      await idle(page);
+      check(await state(page, '(s) => (s.settings.masks.at(-1).disabled_sections || []).includes("tone")'), 'a group\'s eye turns that part of the mask off');
+      await page.click('[data-section=maskPointColor] .lc-section-btn');
+      await page.click('[data-tool=maskPointColor]');
+      const mp = await at(page, 0.5, 0.5);
+      await page.mouse.click(mp.x, mp.y);
+      await idle(page);
+      check(await state(page, '(s) => (s.settings.masks.at(-1).point_colors || []).length === 1'), 'the mask\'s own Point Color eyedropper samples into the mask');
+      const masks = await state(page, '(s) => s.settings.masks.length');
+      await page.locator('.lc-mask.selected [data-action=maskMenu]').click();
+      await page.click('.lc-menu-item[data-value=deleteAll]');
+      await idle(page);
+      check(await state(page, '(s) => (s.settings.masks || []).length === 0'), `Delete All Masks deletes all ${masks}`);
+      await page.click('#undoBtn');
+      await idle(page);
+      check(await state(page, `(s) => s.settings.masks.length === ${masks}`), 'one Undo brings them all back');
+      await page.keyboard.press('Escape');
+      await idle(page);
+
+      // the clipping warnings: J both, a corner button its end
+      await page.keyboard.press('j');
+      await idle(page);
+      check(await state(page, '(s, app) => app.ui.clipShadows && app.ui.clipHighlights') && (await page.getAttribute('#clipShadowsBtn', 'aria-pressed')) === 'true', 'J shows the clipping warnings');
+      await page.click('#clipShadowsBtn');
+      check(await state(page, '(s, app) => !app.ui.clipShadows && app.ui.clipHighlights'), 'the shadows button hides its end alone');
+      await page.keyboard.press('j');
+      await idle(page);
+      check(await state(page, '(s, app) => !app.ui.clipShadows && !app.ui.clipHighlights'), 'J again hides them');
+
+      // the crop's own ratios, kept in the browser
+      await page.evaluate(() => window.photoGrading.run('crop.customAspect.save', { name: 'Cinema', aspect: [239, 100] }).then(() => window.photoGrading.saveCropAspects()));
+      await idle(page);
+      const kept = await page.evaluate(() => JSON.parse(localStorage.getItem('pcg:cropAspects') || 'null'));
+      check(kept?.custom?.some((a) => a.name === 'Cinema'), 'a saved crop ratio is kept in the browser');
+      await strip(page, 'crop');
+      await page.click('.lc-dropdown:has(.lc-dropdown-label:has-text("Aspect Ratio")) .lc-dropdown-btn');
+      check((await page.locator('.lc-menu-item[data-value="saved:Cinema"]').count()) === 1 && (await page.locator('.lc-menu-item[data-value="edit…"]').count()) === 1, 'the aspect menu lists it, with Custom… and Edit List…');
+      await page.keyboard.press('Escape');
+      await page.getByRole('button', { name: 'Done' }).click();
+      await idle(page);
+
+      // Info: the film it was shot on, the ISO country code
+      await strip(page, 'info');
+      const keys = await page.locator('[data-meta]').evaluateAll((x) => x.map((i) => i.dataset.meta));
+      check(['filmStock', 'filmCamera', 'filmLens', 'countryCode'].every((k) => keys.includes(k)), 'Info has the Film fields and the ISO country code');
+      await page.fill('[data-meta=filmStock]', 'Portra 400');
+      await page.press('[data-meta=filmStock]', 'Enter');
+      await idle(page);
+      check(await state(page, '(s) => s.meta.filmStock === "Portra 400"'), 'the film stock is saved with the photo');
+
+      // preset groups: New Group… (named by the prompt)
+      await strip(page, 'presets');
+      await page.click('.lc-presets-head .lc-icon-btn[aria-label="More preset options"]');
+      await page.click('.lc-menu-item[data-value=newGroup]');
+      await idle(page);
+      check(await state(page, '(s) => s.presetGroups.created.includes("Look A")'), 'New Group… makes a preset group that stays while empty');
+      check((await page.locator('.lc-profiles-group[data-group="Look A"]').count()) === 1, 'and lists it');
+      await strip(page, 'edit');
+    }
+
     // export: the options, then the file downloads
     await page.click('#exportBtn');
     await page.selectOption('#exSize', '1080');
@@ -753,7 +907,7 @@ try {
     const kelvin = Number(await page.locator('[data-control="wb.temp"] .lc-slider-value').inputValue());
     check(kelvin >= 2000 && kelvin <= 50000, `a raw shows Kelvin (${kelvin})`);
     check(sum(await means(page)) > 30, 'the raw renders');
-    check(await state(page, '(s) => s.history.history.length === 0 && !s.tools.canUndo'), 'another photo starts with its own history');
+    check(await state(page, '(s) => s.history.history.length <= 1 && !s.tools.canUndo'), 'another photo starts with its own history');
 
     check(errors.length === 0, `no console errors${errors.length ? `: ${errors.join(' | ')}` : ''}`);
     await ctx.close();
@@ -879,15 +1033,19 @@ try {
     // the row of tools: Presets, Edit and the tools, as the phone editors' row (fits, no scrolling)
     const tools = await page.locator('.strip-btn').evaluateAll((b) => b.map((x) => x.dataset.panel));
     check(tools.join() === 'presets,edit,crop,remove,masking,redeye' && (await page.locator('#strip').evaluate((r) => r.scrollWidth <= r.clientWidth)), `phone: the row of tools fits the screen (${tools.join(', ')})`);
-    // Before/After, from More
+    // Before/After, from More: a menu of its own, in More's place (More fits the screen unscrolled)
     await page.tap('#moreBtn');
+    const moreFits = await page.locator('.lc-menu').evaluate((m) => m.scrollHeight <= m.clientHeight + 1);
+    check(moreFits, 'phone: More fits the screen, nothing scrolled out of sight');
+    await page.tap('.lc-menu-item[data-value="sub:layout"]');
     const more0 = await page.locator('.lc-menu-item').evaluateAll((b) => b.map((x) => x.dataset.value));
-    check(['single', 'sideBySide', 'topBottom', 'split', 'splitTopBottom'].every((k) => more0.includes(`layout:${k}`)), `phone: More lists the Before/After layouts (${more0.filter((v) => v.startsWith('layout:')).join(' ')})`);
-    await page.tap('.lc-menu-item[data-value="layout:split"]');
+    check(['single', 'sideBySide', 'topBottom', 'split', 'splitTopBottom'].every((k) => more0.includes(k)), `phone: More › Before/After lists the layouts (${more0.join(' ')})`);
+    await page.tap('.lc-menu-item[data-value="split"]');
     await idle(page);
     check(await state(page, '(s, app) => app.ui.beforeAfter === "split"'), 'phone: and one of them shows the photo that way');
     await page.tap('#moreBtn');
-    await page.tap('.lc-menu-item[data-value="layout:single"]');
+    await page.tap('.lc-menu-item[data-value="sub:layout"]');
+    await page.tap('.lc-menu-item[data-value="single"]');
     await idle(page);
     // one Edit category at a time, picked in the row under it
     const cats = await page.locator('.lc-cat[role=tab]').evaluateAll((b) => b.map((x) => x.dataset.tab));
@@ -999,7 +1157,7 @@ try {
     // Ratios: a menu of them; a ratio takes the crop's orientation (this photo stands up: 9 × 16)
     await page.tap('[data-aspect=ratios]');
     const ratios = await page.locator('.lc-menu-item').evaluateAll((b) => b.map((x) => x.dataset.value));
-    check(ratios.join() === '1x1,2x1,3x2,4x3,5x4,7x5,11x8.5,16x9,16x10', `phone: Ratios lists the ratios (${ratios.join(' ')})`);
+    check(ratios.join() === '1x1,2x1,3x2,4x3,5x4,7x5,11x8.5,16x9,16x10,custom…,edit…', `phone: Ratios lists the ratios, then Custom… and Edit List… (${ratios.join(' ')})`);
     await page.tap('.lc-menu-item[data-value="16x9"]');
     await idle(page);
     let c = await crop();
@@ -1012,6 +1170,24 @@ try {
     await idle(page);
     c = await crop();
     check(c.aspect && Math.abs(c.aspect[0] / c.aspect[1] - 0.8) < 0.01, `phone: Instagram's Portrait is 4 × 5 (${c.aspect})`);
+    // Custom…: a ratio typed in and saved under a name, then in the menu and on the button
+    await page.tap('[data-aspect=ratios]');
+    await page.tap('.lc-menu-item[data-value="custom…"]');
+    const aspectForm = page.locator('dialog.lc-aspect-dialog');
+    await aspectForm.locator('input').nth(0).fill('7');
+    await aspectForm.locator('input').nth(1).fill('3');
+    await aspectForm.locator('input').nth(2).fill('Pano');
+    const fits = await aspectForm.evaluate((d) => { const r = d.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; });
+    await page.screenshot({ path: `${OUT}/phone-crop-custom.png` });
+    await aspectForm.locator('button[value=save]').tap();
+    await until(page, '(s) => s.settings.crop?.aspect && Math.abs(s.settings.crop.aspect[0] / s.settings.crop.aspect[1] - 7 / 3) < 0.01', 'the saved ratio applies');
+    await idle(page);
+    const saved = await crop();
+    check(fits && saved.aspect && Math.abs(saved.aspect[0] / saved.aspect[1] - 7 / 3) < 0.01, `phone: Custom… fits the screen and saves 7 × 3 (${saved.aspect})`);
+    check((await page.locator('[data-aspect=ratios] .lc-cat-label').textContent()) === 'Pano', 'phone: the saved ratio’s name on the Ratios button');
+    await page.tap('[data-aspect=ratios]');
+    check((await page.locator('.lc-menu-item[data-value="saved:Pano"]').count()) === 1, 'phone: and in the Ratios menu');
+    await page.tap('[data-aspect=ratios]');
     await page.tap('[data-aspect=free]');
     await idle(page);
     check(!(await crop()).aspect, 'phone: Free unlocks the ratio');
@@ -1069,6 +1245,57 @@ try {
     await page.tap('#topOriginalBtn');
     await idle(page);
     check(await page.evaluate(() => !window.photoGrading.ui.showOriginal), 'phone: the next tap shows the edit again');
+    // a finger held on the photo: the original while it stays, as the phone editors have it
+    // (real touches, through the browser's own input: CDP Input.dispatchTouchEvent)
+    const cdp = await ctx.newCDPSession(page);
+    const touches = (type, points) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y, id]) => ({ x, y, id })) });
+    const mid = await at(page, 0.5, 0.5);
+    await touches('touchStart', [[mid.x, mid.y, 1]]);
+    await page.waitForTimeout(600);
+    const held = await state(page, '(s, app) => app.ui.showOriginal');
+    await touches('touchEnd', []);
+    await idle(page);
+    check(held && (await state(page, '(s, app) => !app.ui.showOriginal')), 'phone: a finger held on the photo shows the original until it lifts');
+    await touches('touchStart', [[mid.x, mid.y, 1]]);
+    await touches('touchMove', [[mid.x + 40, mid.y, 1]]);
+    await page.waitForTimeout(600);
+    check(await state(page, '(s, app) => !app.ui.showOriginal'), 'phone: a finger that moves does not');
+    await touches('touchEnd', []);
+    await idle(page);
+    // Light: the clipping warnings a phone has no histogram for, on a switch
+    // (Light open: tapped while it is the category on show, it would fold away)
+    await page.evaluate(() => window.photoGrading.setUi({ editTab: 'light', editFolded: false, editView: '' }));
+    await idle(page);
+    await page.tap('[data-action=clipping]');
+    await idle(page);
+    check(await state(page, '(s, app) => app.ui.clipShadows && app.ui.clipHighlights && app.overlayFor()?.kind === "clipWarnings"'), 'phone: Light’s Clipping switch shows both clipping warnings');
+    await page.tap('[data-action=clipping]');
+    await idle(page);
+    check(await state(page, '(s, app) => !app.ui.clipShadows && !app.ui.clipHighlights'), 'and hides them');
+    // a slider dragged with one finger, a second one on the photo: its preview (Alt on a desktop),
+    // and the bars over the photo step aside while the slider is held
+    const whites = page.locator('[data-control="light.whites"] input[type=range]');
+    await whites.scrollIntoViewIfNeeded();
+    const wb = await whites.boundingBox();
+    const thumb = [wb.x + wb.width / 2, wb.y + wb.height / 2];
+    const look = () => page.evaluate(() => ({ adjusting: document.body.classList.contains('adjusting'), dragging: window.photoGrading.dragging, overlay: window.photoGrading.overlayFor() }));
+    await touches('touchStart', [[...thumb, 11]]);
+    await touches('touchMove', [[thumb[0] + 20, thumb[1], 11]]);
+    const one = await look();
+    await touches('touchStart', [[thumb[0] + 20, thumb[1], 11], [mid.x, mid.y, 12]]);
+    const two = await look();
+    // (CDP: a touchEnd naming one finger lifts that one only)
+    await touches('touchEnd', [[mid.x, mid.y, 12]]);
+    await touches('touchMove', [[thumb[0] + 24, thumb[1], 11]]);
+    const lifted = await look();
+    await touches('touchEnd', []);
+    await idle(page);
+    const after = await look();
+    check(one.adjusting && !after.adjusting, 'phone: the bars over the photo step aside while a slider is held');
+    check(one.dragging === 'light.whites' && one.overlay?.kind !== 'control' && two.overlay?.kind === 'control' && two.overlay.id === 'light.whites' && lifted.overlay?.kind !== 'control', `phone: a second finger while Whites is dragged shows its preview (${JSON.stringify({ one, two, lifted })})`);
+    check(await state(page, '(s, app) => !app.ui.showOriginal && s.values["light.whites"] !== 0'), 'phone: and the drag moves Whites, the original not shown');
+    await page.click('#undoBtn');
+    await idle(page);
     await page.tap('#topOriginalBtn');
     await idle(page);
     await page.tap('.lc-cat.action >> nth=0');
@@ -1102,6 +1329,28 @@ try {
       const maskBody = (await page.locator('#panelBody').boundingBox()).height;
       check(maskBody < 200 && (await stageH()) > h0 + 30, `phone: Masking with no masks keeps a low panel (${Math.round(maskBody)} px), the photo the rest (${Math.round(await stageH())} px)`);
       await page.screenshot({ path: `${OUT}/phone-masking.png` });
+      // with room to spare above the photo, it sits clear of the top bar (not under it)
+      const barFoot = (await page.locator('#topActions').boundingBox());
+      const photoTop = await page.evaluate(() => document.querySelector('.pane-after canvas').getBoundingClientRect().top);
+      check(photoTop >= barFoot.y + barFoot.height - 1, `phone: a photo with height to spare sits under the top bar, not behind it (photo at ${Math.round(photoTop)} px, bar to ${Math.round(barFoot.y + barFoot.height)} px)`);
+      // a gradient picked: the tile pressed; a tap on it again puts it down; a drag by a finger draws it
+      await page.tap('.lc-tile[data-kind=radial]');
+      check((await page.locator('.lc-tile[data-kind=radial]').getAttribute('aria-pressed')) === 'true', 'phone: the Radial tile shows it is picked');
+      await page.tap('.lc-tile[data-kind=radial]');
+      check(await state(page, '(s, app) => app.ui.tool === ""'), 'phone: a tap on it again puts it down (no Esc on a phone)');
+      await page.tap('.lc-tile[data-kind=radial]');
+      const ra = await at(page, 0.45, 0.45), rb = await at(page, 0.65, 0.6);
+      await touches('touchStart', [[ra.x, ra.y, 21]]);
+      for (let i = 1; i <= 6; i++) await touches('touchMove', [[ra.x + ((rb.x - ra.x) * i) / 6, ra.y + ((rb.y - ra.y) * i) / 6, 21]]);
+      await touches('touchEnd', []);
+      await idle(page);
+      const drawnByTouch = await state(page, '(s) => s.settings.masks?.[0]?.components?.[0]?.shape');
+      check(drawnByTouch?.kind === 'radial' && Math.abs(drawnByTouch.center.x - 0.45) < 0.02, `phone: a finger's drag draws the gradient (${JSON.stringify(drawnByTouch?.center)})`);
+      // once there is a mask: the tiles a row of icons, Invert / Duplicate / Delete in its ⋯ menu
+      check((await page.locator('.lc-tiles.small').count()) === 1 && (await page.locator('.lc-tile span').count()) === 0 && (await page.locator('.lc-mask-more').isVisible()), 'phone: with a mask, the new-mask tiles are a row of icons and the mask has its ⋯ menu');
+      await page.screenshot({ path: `${OUT}/phone-mask.png` });
+      await page.click('#undoBtn');
+      await idle(page);
       await page.tap('.strip-btn[data-panel=edit]');
       await idle(page);
     }
@@ -1113,8 +1362,8 @@ try {
     // Close: in the top bar's More menu
     await page.tap('#moreBtn');
     const more = await page.locator('.lc-menu-item').evaluateAll((b) => b.map((x) => x.dataset.value));
-    check(['layout:split', 'filmstrip', 'fullscreen', 'copy', 'paste', 'copyChoose', 'panel:versions', 'panel:history', 'panel:keywords', 'panel:info', 'close'].every((v) => more.includes(v)),
-      'phone: the More menu has Before/After, the filmstrip, full screen, copy and paste, Versions, History, Keywords, Info and Close');
+    check(more[0] === 'sub:photo' && ['sub:layout', 'filmstrip', 'fullscreen', 'copy', 'paste', 'copyChoose', 'panel:versions', 'panel:history', 'panel:keywords', 'panel:info', 'close'].every((v) => more.includes(v)),
+      'phone: the More menu has the Photo menu first, Before/After, the filmstrip, full screen, copy and paste, Versions, History, Keywords, Info and Close');
     await page.screenshot({ path: `${OUT}/phone-more.png` });
     // full screen on a phone, from More
     await page.tap('.lc-menu-item[data-value=fullscreen]');

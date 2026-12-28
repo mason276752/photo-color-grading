@@ -1,6 +1,10 @@
 // Crop & Rotate (`lightcraft/crates/ui-egui/src/panels/right/crop.rs`): aspect ratio and lock,
 // rotate and flip, straighten, the crop overlay, and Geometry (perspective correction, the
 // Transform sliders). The box itself is dragged on the photo (tools.js).
+//
+// The aspect menu lists the built-in ratios the user didn't hide, then the ratios saved under a
+// name, Custom… (a ratio typed in, applied or saved) and Edit List… (`cmd/crop_aspects.rs`). The
+// list lives in the session, and the page keeps it in the browser (app.js `saveCropAspects`).
 
 import { svg } from '../icons.js';
 import { checkbox, divider, dropdown, el, iconButton, openMenu, padded, row, segmented, subTitle, textButton } from '../widgets.js';
@@ -21,8 +25,144 @@ const INSTAGRAM = [['1,1', 'Square'], ['9,16', 'Story'], ['4,5', 'Portrait'], ['
 export function structure(state, ui) {
   const c = state.settings.crop || {};
   const g = state.settings.geometry || {};
-  return JSON.stringify([state.photo?.id, c.aspect, state.settings.geometry?.upright, (g.scale ?? 100) < 100, ui?.cropTab]);
+  return JSON.stringify([state.photo?.id, c.aspect, state.settings.geometry?.upright, (g.scale ?? 100) < 100, ui?.cropTab, state.cropAspects]);
 }
+
+// The ratio a saved aspect holds, matched either way up (as a built-in one is).
+const sameRatio = (a, w, h) => Math.abs(a[0] / a[1] - w / h) < 0.005 || Math.abs(a[0] / a[1] - h / w) < 0.005;
+
+// The aspect menu's items: [value, label]; a saved ratio's value is `saved:<name>`.
+function aspectItems(app, key) {
+  const { t, state } = app;
+  const own = state.cropAspects || {};
+  const hidden = new Set(own.hidden || []);
+  const items = ASPECTS.filter(([k]) => !hidden.has(k) || k === key).map(([k, l]) => [k, t(l)]);
+  const saved = own.custom || [];
+  if (saved.length) {
+    items.push({ divider: true });
+    for (const a of saved) items.push([`saved:${a.name}`, a.name]);
+  }
+  if (key === 'custom') items.push(['custom', t('Custom'), true]);
+  items.push({ divider: true }, ['custom…', t('Custom…')], ['edit…', t('Edit List…')]);
+  return items;
+}
+
+// The menu's pick: a ratio, a saved one, or one of the dialogs.
+function pickAspect(app, v) {
+  if (v === 'custom…') return customAspect(app);
+  if (v === 'edit…') return editAspects(app);
+  if (v.startsWith('saved:')) {
+    const a = (app.state.cropAspects?.custom || []).find((x) => x.name === v.slice(6));
+    if (a) return app.run('crop.aspect', { aspect: a.aspect });
+    return;
+  }
+  return app.run('crop.aspect', { aspect: v });
+}
+
+// A small modal form: `fill(form)` adds its fields; resolves with the button's value.
+function dialog(app, title, fill, buttons) {
+  return new Promise((resolve) => {
+    const d = el('dialog', 'dialog lc-aspect-dialog');
+    const form = el('form');
+    form.method = 'dialog';
+    form.append(el('h2', null, title));
+    fill(form);
+    const actions = el('div', 'dialog-actions');
+    for (const [value, label, primary] of buttons) {
+      const b = el('button', `tb-btn${primary ? ' primary' : ''}`, label);
+      b.value = value;
+      actions.append(b);
+    }
+    form.append(actions);
+    d.append(form);
+    d.addEventListener('close', () => {
+      resolve(d.returnValue);
+      d.remove();
+      // (the menu shows the crop's ratio again, not the dialog's entry)
+      app.setUi({});
+    });
+    document.body.append(d);
+    d.showModal();
+  });
+}
+
+// Custom…: a ratio typed in (pixel sizes like 1080 × 1350 too), applied, or saved under a name and
+// applied (`crop.customAspect.save`).
+function customAspect(app) {
+  const { t } = app;
+  const a = app.state.settings.crop?.aspect;
+  let w, h, name;
+  const num = (v) => {
+    const i = el('input', 'lc-field lc-num');
+    i.type = 'number';
+    i.min = '0';
+    i.step = 'any';
+    i.value = v ?? '';
+    return i;
+  };
+  dialog(app, t('Custom Aspect Ratio'), (form) => {
+    w = num(a?.[0]);
+    h = num(a?.[1]);
+    w.setAttribute('aria-label', t('Width'));
+    h.setAttribute('aria-label', t('Height'));
+    const r = el('div', 'lc-row');
+    r.append(w, el('span', null, '×'), h);
+    name = el('input', 'lc-field');
+    name.maxLength = 64;
+    name.placeholder = t('Name (to save it)');
+    name.setAttribute('aria-label', t('Name'));
+    form.append(r, name);
+  }, [['cancel', t('Cancel')], ['save', t('Save')], ['apply', t('Apply'), true]]).then((v) => {
+    if (v !== 'apply' && v !== 'save') return;
+    const x = Number(w.value), y = Number(h.value);
+    const ok = Number.isFinite(x) && Number.isFinite(y) && x > 0 && y > 0 && x / y <= 20 && y / x <= 20;
+    if (!ok) return app.toast(t('The aspect needs two positive numbers with a ratio between 1:20 and 20:1'));
+    const label = name.value.trim();
+    if (v === 'save') {
+      if (!label) return app.toast(t('Name the ratio to save it'));
+      app.run('crop.customAspect.save', { name: label, aspect: [x, y] }).then(() => app.saveCropAspects()).then(() => app.run('crop.aspect', { aspect: [x, y] }));
+    } else app.run('crop.aspect', { aspect: [x, y] });
+  });
+}
+
+// Edit List…: which built-in ratios the menu shows (Free and Original always), and the saved ones
+// moved up or down or deleted. Each change is made at once and kept.
+function editAspects(app) {
+  const { t } = app;
+  const kept = (p) => p.then(() => app.saveCropAspects()).then(draw).catch(() => {});
+  let box;
+  const draw = () => {
+    if (!box) return;
+    box.replaceChildren();
+    const own = app.state.cropAspects || {};
+    const hidden = new Set(own.hidden || []);
+    box.append(el('div', 'lc-label-small', t('Built-in')));
+    for (const [k, l] of ASPECTS) {
+      if (k === 'free' || k === 'original') continue;
+      const c = checkbox(t(l), !hidden.has(k), (on) => kept(app.run('crop.builtinAspect.hide', { aspect: k, hidden: !on })));
+      c.dataset.aspect = k;
+      box.append(c);
+    }
+    const saved = own.custom || [];
+    if (saved.length) box.append(el('div', 'lc-label-small', t('Saved')));
+    saved.forEach((a, i) => {
+      const r = el('div', 'lc-row lc-aspect-row');
+      r.dataset.saved = a.name;
+      r.append(el('span', 'grow', `${a.name}  (${aspectText(a.aspect)})`));
+      r.append(iconButton('chevronUp', t('Move Up'), () => kept(app.run('crop.customAspect.move', { name: a.name, to: i - 1 })), { disabled: i === 0, size: 16 }));
+      r.append(iconButton('chevronDown', t('Move Down'), () => kept(app.run('crop.customAspect.move', { name: a.name, to: i + 1 })), { disabled: i + 1 >= saved.length, size: 16 }));
+      r.append(iconButton('trash', t('Delete'), () => kept(app.run('crop.customAspect.delete', { name: a.name })), { size: 16 }));
+      box.append(r);
+    });
+  };
+  dialog(app, t('Edit List'), (form) => {
+    box = el('div', 'lc-aspect-list');
+    form.append(box);
+    draw();
+  }, [['done', t('Done'), true]]);
+}
+
+const aspectText = ([w, h]) => `${Math.round(w * 100) / 100} × ${Math.round(h * 100) / 100}`;
 
 // What the crop holds to, for the badge over the photo: "Original (3 × 4)", "16 × 10", "Free".
 export function aspectLabel(app) {
@@ -62,12 +202,15 @@ export function render(app, root, { foot } = {}) {
   const d = state.settings;
   if (app.compact && foot) return renderCompact(app, root, foot);
   root.append(panelHeader(app, 'Crop'));
-  const key = aspectKey(state);
-  const items = ASPECTS.map(([k, l]) => [k, t(l)]);
-  if (key === 'custom') items.push(['custom', t('Custom'), true]);
+  let key = aspectKey(state);
+  // (a ratio saved under a name shows by its name)
+  const a = d.crop?.aspect;
+  const saved = key === 'custom' && a ? (state.cropAspects?.custom || []).find((x) => sameRatio(a, x.aspect[0], x.aspect[1])) : null;
+  if (saved) key = `saved:${saved.name}`;
+  const items = aspectItems(app, key);
   const locked = d.crop?.aspect != null;
   root.append(padded(row(
-    dropdown(items, key, (aspect) => app.run('crop.aspect', { aspect }), { label: t('Aspect Ratio'), title: t('Aspect Ratio') }),
+    dropdown(items, key, (v) => pickAspect(app, v), { label: t('Aspect Ratio'), title: t('Aspect Ratio') }),
     el('span', 'grow'),
     textButton(t(locked ? 'Locked' : 'Lock'), () => app.run('crop.aspect', { aspect: 'toggle' }), { active: locked, title: app.tip(locked ? 'Locked' : 'Lock', 'lockAspect') }),
   )));
@@ -167,14 +310,23 @@ function renderCompact(app, root, foot) {
     const is = (w, h) => a && (Math.abs(a[0] / a[1] - w / h) < 0.005 || Math.abs(a[0] / a[1] - h / w) < 0.005);
     const original = a && p && is(p.width, p.height);
     const ratio = !original && RATIOS.find(([k]) => is(...k.split('x').map(Number)));
-    const insta = !original && !ratio && INSTAGRAM.find(([k]) => a && Math.abs(a[0] / a[1] - parseFloat(k.split(',')[0]) / parseFloat(k.split(',')[1])) < 0.005);
+    // the ratios saved under a name (Custom…), after the phone's own; Custom… and Edit List… last
+    const own = state.cropAspects?.custom || [];
+    const savedHit = !original && !ratio && a ? own.find((x) => sameRatio(a, x.aspect[0], x.aspect[1])) : null;
+    const insta = !original && !ratio && !savedHit && INSTAGRAM.find(([k]) => a && Math.abs(a[0] / a[1] - parseFloat(k.split(',')[0]) / parseFloat(k.split(',')[1])) < 0.005);
+    const ratioItems = [
+      ...RATIOS.map(([k, l]) => [k, l]),
+      ...(own.length ? [{ divider: true }, ...own.map((x) => [`saved:${x.name}`, x.name])] : []),
+      { divider: true }, ['custom…', t('Custom…')], ['edit…', t('Edit List…')],
+    ];
+    const pickRatio = (k) => (RATIOS.some(([r]) => r === k) ? app.run('crop.aspect', { aspect: k }) : pickAspect(app, k));
     const bar = el('div', 'lc-cats lc-crop-aspects');
     const item = (id, label, icon, onClick, selected) => {
       const b = el('button', 'lc-cat');
       b.type = 'button';
       b.dataset.aspect = id;
       b.setAttribute('aria-pressed', String(!!selected));
-      b.innerHTML = svg(icon, 22);
+      b.innerHTML = svg(icon, 20);
       b.append(el('span', 'lc-cat-label', label));
       b.addEventListener('click', () => onClick(b));
       return b;
@@ -189,7 +341,7 @@ function renderCompact(app, root, foot) {
     expand.append(c, el('span', 'lc-switch-track'), el('span', 'lc-cat-label', t('Expand')));
     bar.append(expand);
     bar.append(item('original', t('Original'), 'original', () => app.run('crop.aspect', { aspect: 'original' }), original), el('span', 'lc-cat-sep'));
-    bar.append(item('ratios', ratio ? ratio[1] : t('Ratios'), 'ratios', (b) => openMenu(b, RATIOS.map(([k, l]) => [k, l]), ratio?.[0] ?? null, (k) => app.run('crop.aspect', { aspect: k })), ratio));
+    bar.append(item('ratios', ratio ? ratio[1] : savedHit ? savedHit.name : t('Ratios'), 'ratios', (b) => openMenu(b, ratioItems, ratio?.[0] ?? (savedHit ? `saved:${savedHit.name}` : null), pickRatio), ratio || savedHit));
     bar.append(item('instagram', insta ? t(insta[1]) : 'Instagram', 'instagram', (b) => openMenu(b, INSTAGRAM.map(([k, l]) => [k, t(l)]), insta?.[0] ?? null, (k) => app.run('crop.aspect', { aspect: k.replace('p', '').split(',').map(Number) })), insta));
     bar.append(item('free', t('Free'), 'free', () => app.run('crop.aspect', { aspect: 'free' }), !a));
     root.append(bar);

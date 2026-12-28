@@ -3,7 +3,9 @@
 // it, nothing committed; a click applies it (`preset.apply`, one undo step), and the Amount slider
 // then sets how much of it (0–200 %, the step replaced, as LightCraft's does). The star favours a
 // preset; the library's own can be renamed or deleted; + creates one from the photo's settings.
-// Show Thumbnails puts a thumbnail of the photo with each preset in its row.
+// Show Thumbnails puts a thumbnail of the photo with each preset in its row. Groups: New Group…
+// makes one that stays while empty; a group's menu stars it (starred groups come first) and, for
+// the user's own, renames or deletes it with its presets (`preset.*Group`).
 
 import { svg } from '../icons.js';
 import { Slider, divider, el, iconButton, openMenu } from '../widgets.js';
@@ -13,7 +15,7 @@ import { canHover } from './profiles.js';
 // (the history too: the Amount slider comes and goes with the preset's undo step)
 export function structure(state, ui) {
   const h = state.history || {};
-  return JSON.stringify([state.photo?.id, (state.presets || []).map((p) => [p.id, p.name, p.group, p.favorite]), ui.presetThumbs, ui.presetGroupsClosed, (h.history || []).length, h.cursor]);
+  return JSON.stringify([state.photo?.id, (state.presets || []).map((p) => [p.id, p.name, p.group, p.favorite]), state.presetGroups, ui.presetThumbs, ui.presetGroupsClosed, (h.history || []).length, h.cursor]);
 }
 
 // The preset a click just applied, while its undo step is the last one (the Amount slider replaces it).
@@ -32,7 +34,13 @@ export function render(app, root) {
   const head = panelHeader(app, 'Presets');
   head.classList.add('lc-presets-head');
   const create = iconButton('plus', t('Create Preset…'), () => createDialog(app));
-  const more = iconButton('more', t('More preset options'), () => openMenu(more, [['thumbs', t('Show Thumbnails')]], ui.presetThumbs ? ['thumbs'] : [], () => app.setUi({ presetThumbs: !ui.presetThumbs })));
+  const more = iconButton('more', t('More preset options'), () => openMenu(more, [['thumbs', t('Show Thumbnails')], { divider: true }, ['newGroup', t('New Group…')]], ui.presetThumbs ? ['thumbs'] : [], (v) => {
+    if (v === 'thumbs') app.setUi({ presetThumbs: !ui.presetThumbs });
+    else if (v === 'newGroup') {
+      const name = prompt(t('New Preset Group'), '');
+      if (name && name.trim()) app.run('preset.createGroup', { name: name.trim() });
+    }
+  }));
   head.append(el('span', 'grow'), create, more);
   root.append(head, divider());
 
@@ -54,15 +62,23 @@ export function render(app, root) {
     root.append(amount.el, divider());
   }
 
-  // Favorites first, then each group in LightCraft's order
+  // Favorites first, then the starred groups, then the others in LightCraft's order; the groups
+  // made by name are listed while they hold no preset
+  const pg = state.presetGroups || {};
+  const starred = new Set(pg.favorite || []);
+  const byName = [];
+  for (const p of presets) {
+    let g = byName.find((x) => x.key === p.group);
+    if (!g) byName.push((g = { key: p.group, title: t(p.group), items: [], builtin: false }));
+    g.items.push(p);
+    g.builtin ||= !!p.builtin;
+  }
+  for (const name of pg.created || []) if (!byName.some((g) => g.key === name)) byName.push({ key: name, title: name, items: [], builtin: false });
+  for (const g of byName) g.pinned = starred.has(g.key);
   const groups = [];
   const favs = presets.filter((p) => p.favorite);
-  if (favs.length) groups.push({ key: 'lc:favorites', title: t('Favorites'), items: favs });
-  for (const p of presets) {
-    let g = groups.find((x) => x.key === p.group);
-    if (!g) groups.push((g = { key: p.group, title: t(p.group), items: [] }));
-    g.items.push(p);
-  }
+  if (favs.length) groups.push({ key: 'lc:favorites', title: t('Favorites'), items: favs, favorites: true });
+  groups.push(...byName.filter((g) => g.pinned), ...byName.filter((g) => !g.pinned));
   const closed = ui.presetGroupsClosed || [];
   const thumbs = !!ui.presetThumbs;
   const dpr = window.devicePixelRatio || 1;
@@ -75,9 +91,23 @@ export function render(app, root) {
     gh.dataset.group = g.key;
     gh.setAttribute('aria-expanded', String(open));
     gh.innerHTML = svg(open ? 'chevronDown' : 'chevronRight', 16);
-    gh.append(el('span', 'lc-profiles-group-title', g.title), el('span', 'lc-profiles-group-count', String(g.items.length)));
+    gh.append(el('span', 'lc-profiles-group-title', g.title));
+    if (g.pinned) gh.append(svg('starFilled', 12));
+    gh.append(el('span', 'lc-profiles-group-count', String(g.items.length)));
     gh.addEventListener('click', () => app.setUi({ presetGroupsClosed: open ? [...closed, g.key] : closed.filter((k) => k !== g.key) }));
-    list.append(gh);
+    if (g.favorites) list.append(gh);
+    else {
+      // a group's menu, on its ⋯ button and a right click on its header
+      const head = el('div', 'lc-preset-group');
+      const menu = iconButton('more', t('Group options'), () => groupMenu(app, menu, g), { size: 16, cls: 'lc-preset-own' });
+      menu.dataset.action = 'presetGroupMenu';
+      gh.addEventListener('contextmenu', (e) => {
+        e.preventDefault();
+        groupMenu(app, menu, g);
+      });
+      head.append(gh, menu);
+      list.append(head);
+    }
     if (!open) continue;
     for (const p of g.items) {
       const name = t(p.name);
@@ -125,6 +155,25 @@ export function render(app, root) {
   });
 }
 
+// A group header's menu (`group_menu` in presets.rs).
+function groupMenu(app, btn, g) {
+  const { t } = app;
+  const items = [['favorite', t(g.pinned ? 'Remove from Favorites' : 'Add to Favorites')]];
+  if (!g.builtin) items.push({ divider: true }, ['rename', t('Rename…')], ['delete', t('Delete Group…')]);
+  openMenu(btn, items, [], (v) => {
+    if (v === 'favorite') app.run('preset.favoriteGroup', { name: g.key, favorite: !g.pinned });
+    else if (v === 'rename') {
+      const to = prompt(t('Rename Preset Group'), g.key);
+      if (to && to.trim() && to.trim() !== g.key) app.run('preset.renameGroup', { name: g.key, to: to.trim() });
+    } else if (v === 'delete') {
+      // (with its presets: they are named, and the command checks they are still the ones meant)
+      const ids = g.items.map((p) => p.id);
+      if (ids.length && !confirm(app.tf('Delete the group “{}” and its {} preset(s)?', {}, g.key, ids.length))) return;
+      app.run('preset.deleteGroup', { name: g.key, expect: ids });
+    }
+  });
+}
+
 // Create Preset…: a name, a group (the library's own groups offered) and which settings it holds.
 function createDialog(app) {
   const { t, state } = app;
@@ -139,7 +188,7 @@ function createDialog(app) {
   const group = el('input', 'lc-field');
   group.value = 'User Presets';
   group.setAttribute('aria-label', t('Group'));
-  const own = [...new Set((state.presets || []).filter((p) => !p.builtin).map((p) => p.group))];
+  const own = [...new Set([...(state.presets || []).filter((p) => !p.builtin).map((p) => p.group), ...(state.presetGroups?.created || [])])];
   if (own.length) {
     const list = el('datalist');
     list.id = 'presetGroups';

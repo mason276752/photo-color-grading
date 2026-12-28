@@ -141,10 +141,11 @@ export class Engine {
 
   // Queue a LightCraft command. `slot`: a later command with the same slot replaces this one while
   // both wait (only the last slider value matters); `merge(prev, next)` combines them instead.
-  // Resolves with the command's result.
-  run(id, params = {}, { slot, merge, quiet } = {}) {
+  // `query`: it changes nothing, so a batch of queries alone renders nothing. Resolves with the
+  // command's result.
+  run(id, params = {}, { slot, merge, quiet, query = false } = {}) {
     return new Promise((resolve, reject) => {
-      const cmd = { id, params, slot, merge, quiet, resolve, reject };
+      const cmd = { id, params, slot, merge, quiet, query, resolve, reject };
       const last = this.pending[this.pending.length - 1];
       if (slot && last && last.slot === slot) {
         if (merge) cmd.params = merge(last.params, params);
@@ -187,9 +188,12 @@ export class Engine {
     if (this.inFlight || this.waiting.has('open') || this.waiting.has('export') || this.waiting.has('clear')) return;
     if (!this.pending.length && !this.dirty) return;
     const commands = this.pending;
+    const dirty = this.dirty;
     this.pending = [];
     this.dirty = false;
-    const views = (this.views() || []).map((v) => ({ ...v, draft: v.draft ?? this.interacting > 0 }));
+    // (queries alone change nothing on screen: no render)
+    const render = dirty || commands.some((c) => !c.query);
+    const views = render ? (this.views() || []).map((v) => ({ ...v, draft: v.draft ?? this.interacting > 0 })) : [];
     const seq = ++this.seq;
     this.waiting.set(seq, commands);
     this.inFlight = true;

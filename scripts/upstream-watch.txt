@@ -24,6 +24,14 @@ crates/engine/src/cmd/develop.rs
 crates/engine/src/cmd/masks.rs
 crates/engine/src/cmd/curves.rs
 crates/engine/src/cmd/query.rs
+crates/engine/src/cmd/negative.rs
+crates/engine/src/cmd/crop_aspects.rs
+crates/engine/src/cmd/film_defects.rs
+crates/engine/src/cmd/preset_groups.rs
+crates/engine/src/wb_sample.rs
+crates/film/src/preset.rs
+crates/pipeline/src/negative.rs
+crates/pipeline/src/colorops.rs
 
 # the desktop UI the page reproduces (layout, gestures, rules)
 crates/ui-egui/src/panels/strip.rs
@@ -32,6 +40,12 @@ crates/ui-egui/src/panels/edit/sliders.rs
 crates/ui-egui/src/panels/edit/curve.rs
 crates/ui-egui/src/panels/edit/mixer.rs
 crates/ui-egui/src/panels/edit/grading.rs
+crates/ui-egui/src/panels/edit/point_color_field.rs
+crates/ui-egui/src/panels/edit/histogram.rs
+crates/ui-egui/src/panels/negative.rs
+crates/ui-egui/src/panels/mask_layout.rs
+crates/ui-egui/src/panels/detail/point_pick.rs
+crates/ui-egui/src/panels/detail/wb_loupe.rs
 crates/ui-egui/src/panels/right/crop.rs
 crates/ui-egui/src/panels/right/history.rs
 crates/ui-egui/src/panels/masking.rs

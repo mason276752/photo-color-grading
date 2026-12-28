@@ -148,7 +148,9 @@ fn slider_edits_undo_and_history_go_through_the_engine() {
     assert_eq!(s["tools"]["canUndo"], true);
     let history = s["history"]["history"].as_array().expect("history labels");
     println!("history after a drag: {}", s["history"]);
-    assert_eq!(history.len(), 1, "one step for the whole drag: {}", s["history"]);
+    // (History starts with the Import step: the photo before its first edit, to go back to)
+    assert_eq!(history.first().and_then(Value::as_str), Some("Import"), "{}", s["history"]);
+    assert_eq!(history.len(), 2, "one step for the whole drag: {}", s["history"]);
 
     run(&mut h, "edit.undo", json!({}));
     assert_eq!(h.state()["values"]["light.exposure"], 0.0, "one undo undoes the whole drag");
@@ -553,8 +555,9 @@ fn history_and_versions_come_back_on_the_next_visit() {
     let steps: Vec<&str> = s["history"]["history"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
     assert!(steps.contains(&"Exposure") && steps.len() >= 3, "the history: {steps:?}");
     assert_eq!(s["history"]["versions"][0]["name"], "Look A", "the version");
-    // an earlier step is still there to go back to
-    run(&mut h, "history.restore", json!({"index": 0}));
+    // an earlier step is still there to go back to (index 0 is the Import step, before any edit)
+    assert_eq!(steps.first(), Some(&"Import"), "History starts where the photo came in: {steps:?}");
+    run(&mut h, "history.restore", json!({"index": 1}));
     let s = h.state();
     assert_eq!((s["values"]["light.exposure"].as_f64(), s["values"]["light.contrast"].as_f64()), (Some(1.0), Some(0.0)));
     run(&mut h, "version.restore", json!({"index": 0}));
@@ -630,4 +633,124 @@ fn copy_and_paste_edit_settings_across_photos() {
     let t = h.render(&json!({"thumb": a, "edge": 64})).expect("a thumbnail");
     assert!(t.width.max(t.height) <= 256 && t.width > 0, "{}×{}", t.width, t.height);
     assert!(catalog()["settingsGroups"].as_array().unwrap().iter().any(|g| g["id"] == "light" && g["copy"] == true));
+}
+
+/// LightCraft's newer editing features reach the page through the host: Convert Negative and its
+/// film presets, Auto Fix, the Global colour grading wheel, a mask's slider groups, eyes, grain and
+/// own Point Color, Delete All Masks, the Color Range rectangle, preset groups, the crop's own
+/// aspect list (kept by the page) and Point Color's field.
+#[test]
+fn newer_lightcraft_features_go_through_the_host() {
+    let film = catalog()["filmPresets"].as_array().cloned().expect("film presets");
+    assert!(film.len() >= 5 && film.iter().all(|p| p["name"].is_string() && p["tone"].is_string() && p["look"].is_string()), "{film:?}");
+
+    let mut h = open();
+    assert_eq!(h.state()["photo"]["processOutdated"], false, "a photo opened now is on the current process");
+    // Photo ▸ Convert Negative: the frame is converted and measured; again, it is left as it is
+    // (the left edge: blue before, its complement after)
+    let left = |h: &mut Host| {
+        let f = h.render(&view()).unwrap();
+        let px = &f.pixels[(f.height / 2 * f.width + 2) * 4..][..3];
+        px[0] as i32 - px[2] as i32
+    };
+    assert!(left(&mut h) < -50);
+    run(&mut h, "host.convertNegative", json!({}));
+    let s = h.state();
+    let n = &s["settings"]["negative"];
+    assert_eq!(n["enabled"], true, "{n}");
+    assert!(n.get("measured").is_some_and(|m| !m.is_null()), "measured on its own scan: {n}");
+    let after = left(&mut h);
+    assert!(after > 0, "inverted: red over blue by {after}");
+    let steps = s["history"]["history"].as_array().unwrap().len();
+    assert_eq!(run(&mut h, "host.convertNegative", json!({})), json!({}), "a ready frame is left alone");
+    assert_eq!(h.state()["history"]["history"].as_array().unwrap().len(), steps);
+    let preset = film[1]["name"].as_str().unwrap();
+    run(&mut h, "develop.negative", json!({"advanced": true, "on": true, "preset": preset}));
+    run(&mut h, "develop.negativePick", json!({"x": 0.5, "y": 0.5, "target": "gray"}));
+    let n = h.state()["settings"]["negative"].clone();
+    assert!(n["advanced"] == true && n["preset"] == preset && n["gray"].is_array(), "{n}");
+    run(&mut h, "develop.set", json!({"control": "negative.contrast", "value": 20}));
+    assert_eq!(h.state()["values"]["negative.contrast"].as_f64(), Some(20.0));
+    run(&mut h, "develop.negative", json!({"on": false}));
+    assert_eq!(h.state()["settings"]["negative"]["enabled"], false);
+
+    // Auto Fix, the Global wheel
+    run(&mut h, "develop.autoFix", json!({}));
+    run(&mut h, "develop.set", json!({"values": {"grading.global.hue": 40, "grading.global.sat": 30}}));
+    assert_eq!(h.state()["values"]["grading.global.sat"].as_f64(), Some(30.0));
+
+    // a mask: grain, a group's eye, its own Point Color, the Color Range rectangle, Delete All
+    run(&mut h, "mask.add", json!({"kind": "radial", "center": [0.5, 0.5], "rx": 0.3, "ry": 0.3}));
+    run(&mut h, "mask.adjust", json!({"values": {"grain": 40, "exposure": 1.0}}));
+    run(&mut h, "mask.sectionEnabled", json!({"section": "tone", "enabled": false}));
+    let m = h.state()["settings"]["masks"][0].clone();
+    assert_eq!(m["adjust"]["grain"].as_f64(), Some(40.0), "{m}");
+    assert!(m["disabled_sections"].as_array().is_some_and(|s| s.iter().any(|x| x == "tone")), "{m}");
+    let picked = run(&mut h, "mask.pointColor.pick", json!({"x": 0.5, "y": 0.5}));
+    assert_eq!(picked["index"].as_u64(), Some(0), "{picked}");
+    run(&mut h, "mask.pointColor.set", json!({"index": 0, "hueShift": 30, "satShift": -20}));
+    let s = h.state();
+    let pc = &s["settings"]["masks"][0]["point_colors"][0];
+    assert_eq!((pc["hue_shift"].as_f64(), pc["sat_shift"].as_f64()), (Some(30.0), Some(-20.0)), "{pc}");
+    assert!(s["tools"]["maskSettings"].as_array().is_some_and(|a| !a.is_empty()));
+    run(&mut h, "mask.addComponent", json!({"op": "intersect", "kind": "colorRange"}));
+    let r = run(&mut h, "mask.sampleColor", json!({"component": 1, "x": 0.2, "y": 0.2, "x2": 0.6, "y2": 0.7}));
+    assert!(r["added"].as_u64().unwrap_or(0) > 1, "a rectangle samples its colours: {r}");
+    run(&mut h, "mask.add", json!({"kind": "linear"}));
+    assert_eq!(h.state()["settings"]["masks"].as_array().map(Vec::len), Some(2));
+    run(&mut h, "mask.deleteAll", json!({}));
+    assert_eq!(h.state()["settings"]["masks"].as_array().map_or(0, Vec::len), 0);
+    run(&mut h, "edit.undo", json!({}));
+    assert_eq!(h.state()["settings"]["masks"].as_array().map(Vec::len), Some(2), "one undo brings them all back");
+
+    // Point Color's field: the render's colours of the sample at each hue and saturation shift
+    let f = run(&mut h, "host.pointColorField", json!({"sample": pc, "n": 24, "bands": 48}));
+    assert_eq!(f["field"].as_array().map(Vec::len), Some(24 * 24));
+    assert_eq!(f["strip"].as_array().map(Vec::len), Some(48));
+    let hue = |v: &Value| v[2].as_f64().unwrap();
+    let (left, right) = (&f["field"][12 * 24], &f["field"][12 * 24 + 23]);
+    assert!((hue(left) - hue(right)).abs() > 5.0, "the hue turns across the field: {left} … {right}");
+    let lum = |v: &Value| v[0].as_f64().unwrap();
+    assert!(lum(&f["strip"][47]) > lum(&f["strip"][0]), "lighter at the top of the strip");
+
+    // preset groups of the user's own
+    run(&mut h, "preset.createGroup", json!({"name": "Mine"}));
+    run(&mut h, "preset.favoriteGroup", json!({"name": "Mine", "favorite": true}));
+    let g = h.state()["presetGroups"].clone();
+    assert!(
+        g["created"].as_array().is_some_and(|a| a.iter().any(|x| x == "Mine"))
+            && g["favorite"].as_array().is_some_and(|a| a.iter().any(|x| x == "Mine")),
+        "{g}"
+    );
+    run(&mut h, "preset.renameGroup", json!({"name": "Mine", "to": "Ours"}));
+    run(&mut h, "preset.deleteGroup", json!({"name": "Ours"}));
+
+    // the crop's own aspects, which the page keeps and gives back on the next visit
+    run(&mut h, "crop.customAspect.save", json!({"name": "Cinema", "aspect": [239, 100]}));
+    run(&mut h, "crop.builtinAspect.hide", json!({"aspect": "4x5"}));
+    let kept = run(&mut h, "host.cropAspects", json!({}));
+    assert!(kept["custom"].as_array().is_some_and(|c| c.iter().any(|a| a["name"] == "Cinema")), "{kept}");
+    let mut next = Host::new();
+    let back = run(&mut next, "host.cropAspects", json!({"set": kept.clone()}));
+    assert_eq!(back, kept, "set without a photo open");
+    next.open("gradient.png", gradient_png(96, 64)).unwrap();
+    let list = run(&mut next, "crop.aspects", json!({}));
+    assert!(list["aspects"].as_array().is_some_and(|a| a.iter().any(|x| x["name"] == "Cinema")), "{list}");
+
+    // Info: the film fields and the ISO country code
+    run(&mut h, "photo.setMeta", json!({"filmStock": "Portra 400", "filmCamera": "Nikon FM2", "countryCode": "TW"}));
+    let m = h.state()["meta"].clone();
+    assert_eq!(
+        (m["filmStock"].as_str(), m["filmCamera"].as_str(), m["countryCode"].as_str()),
+        (Some("Portra 400"), Some("Nikon FM2"), Some("TW")),
+        "{m}"
+    );
+
+    // the Alt previews' renders: a mixer band against grey, Blending at full saturation
+    let band = h.render(&json!({"w": 64, "h": 64, "overlay": {"kind": "control", "id": "mixer.red.hue"}})).expect("a mixer band preview");
+    assert!(band.width > 0);
+    let sat = h.render(&json!({"w": 64, "h": 64, "saturatedGrading": true})).expect("saturated grading");
+    assert!(sat.width > 0);
+    let warn = h.render(&json!({"w": 64, "h": 64, "overlay": {"kind": "clipWarnings", "shadows": true, "highlights": true}})).expect("clip warnings");
+    assert!(warn.width > 0);
 }

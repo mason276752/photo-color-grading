@@ -87,7 +87,8 @@ button, input, select { font: inherit; color: inherit; }
   position: absolute; left: 8px; top: 8px; z-index: 1;
   padding: 2px 8px; border-radius: 3px; background: rgba(0,0,0,.55); color: var(--text); font-size: 11px;
 }
-.overlay { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; touch-action: none; }
+/* (a finger held on the photo shows the original: no callout or selection comes with it) */
+.overlay { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; touch-action: none; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
 .stage.zoomed .overlay { cursor: grab; }
 .empty {
   position: absolute; inset: 0; z-index: 3;
@@ -146,6 +147,20 @@ button, input, select { font: inherit; color: inherit; }
 .panel-tabs { display: flex; height: 34px; background: var(--inset); border-bottom: 1px solid var(--divider); }
 .panel-tab { display: flex; align-items: center; padding: 0 16px; background: var(--chrome); color: var(--text); font-size: 13px; }
 .histogram { display: block; width: 100%; height: 96px; background: #262626; border-bottom: 1px solid var(--divider); }
+.histogram-box { position: relative; }
+/* the clipping warnings' buttons in the histogram's top corners (`clipping_rects`) */
+.clip-btn {
+  position: absolute; top: 5px; width: 20px; height: 20px; display: grid; place-items: center; padding: 0;
+  border: 1px solid transparent; border-radius: 3px; background: rgba(0,0,0,.25); color: var(--text-dim); cursor: pointer;
+}
+.clip-btn.left { left: 8px; }
+.clip-btn.right { right: 12px; }
+.clip-btn:hover:not(:disabled) { background: rgba(255,255,255,.12); }
+.clip-btn.clipped { color: var(--text); }
+.clip-btn.clipped.left { background: rgba(63,123,239,.55); }
+.clip-btn.clipped.right { background: rgba(232,72,63,.55); }
+.clip-btn[aria-pressed="true"] { border-color: var(--text); }
+.clip-btn:disabled { opacity: .4; cursor: default; }
 .panel-body { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding-bottom: max(40px, env(safe-area-inset-bottom)); }
 .lc-empty-panel { padding: 40px 24px; text-align: center; }
 
@@ -224,6 +239,12 @@ button, input, select { font: inherit; color: inherit; }
 }
 .lc-profiles-group-title { flex: 1; text-align: left; }
 .lc-profiles-group-count { color: var(--text-dim); font-size: 12px; font-weight: 400; }
+/* a preset group's header with its menu */
+.lc-preset-group { display: flex; align-items: center; }
+.lc-preset-group .lc-profiles-group { flex: 1; min-width: 0; }
+.lc-preset-group .lc-preset-own { visibility: hidden; }
+.lc-preset-group:hover .lc-preset-own, .lc-preset-group .lc-preset-own:focus-visible { visibility: visible; }
+@media (hover: none) { .lc-preset-group .lc-preset-own { visibility: visible; } }
 .lc-profiles-grid { display: grid; grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr)); gap: 6px 8px; padding: 0 22px 10px; }
 .lc-profile {
   display: flex; flex-direction: column; gap: 5px; min-width: 0; padding: 0; border: 0; background: transparent;
@@ -306,6 +327,8 @@ body.panel-shut .panel { display: none; }
 .lc-eye { width: 34px; height: 34px; margin-right: 16px; display: grid; place-items: center; border: 0; background: none; color: var(--icon); cursor: pointer; visibility: hidden; }
 .lc-section-head:hover .lc-eye, .lc-eye.off, .lc-eye:focus-visible { visibility: visible; }
 .lc-eye.off { color: var(--text-disabled); }
+/* a folded group whose values are set (`changed_mark`) */
+.lc-changed-dot { width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--accent); flex: none; }
 @media (hover: none) { .lc-eye { visibility: visible; } }
 .lc-section-body { padding-bottom: 8px; }
 .lc-flyout { margin: 6px 0; }
@@ -418,6 +441,23 @@ body.panel-shut .panel { display: none; }
 .lc-wheels3 { display: grid; grid-template-columns: 1fr 1fr; justify-items: center; gap: 4px 0; padding: 8px 12px 4px; }
 .lc-wheels3 > .lc-wheel:first-child { grid-column: 1 / -1; }
 .lc-wheel1 { display: flex; justify-content: center; padding: 8px 0; }
+.lc-wheel canvas:focus-visible { outline-offset: 2px; border-radius: 50%; }
+/* the Global tab stands a little apart; a dot while its wheel is set */
+.lc-grade-global { position: relative; margin-left: 8px; }
+.lc-grade-global.edited::after { content: ""; position: absolute; top: 2px; right: 2px; width: 6px; height: 6px; border-radius: 50%; background: var(--focus); }
+/* Point Color's field (point_color_field.rs): the field, the luminance strip beside it, the patches */
+.lc-pc-field { display: flex; flex-direction: column; gap: 4px; padding-top: 6px; padding-bottom: 6px; }
+.lc-pc-area { display: flex; gap: 8px; height: 112px; }
+/* (a canvas's own pixel size would be its minimum width in the row: both are sized by the row instead) */
+.lc-pc-plot { flex: 1 1 0; width: 0; min-width: 0; height: 100%; border-radius: 3px; cursor: crosshair; touch-action: none; }
+.lc-pc-strip { flex: 0 0 28px; width: 28px; min-width: 0; height: 100%; border-radius: 3px; cursor: ns-resize; touch-action: none; }
+.lc-pc-patches { display: flex; height: 28px; margin-top: 4px; }
+.lc-pc-patch { flex: 1; }
+.lc-pc-names { display: flex; color: var(--text-dim); font-size: 11.5px; }
+.lc-pc-names span { flex: 1; text-align: center; }
+/* Convert Negative: the picked film base or gray point */
+.lc-neg-swatch { width: 18px; height: 18px; border-radius: 3px; background: repeating-conic-gradient(#555 0 25%, #3a3a3a 0 50%) 0 0 / 8px 8px; box-shadow: inset 0 0 0 1px rgba(255,255,255,.15); flex: none; }
+.lc-row.lc-wrap { flex-wrap: wrap; }
 .lc-wheel { display: flex; flex-direction: column; align-items: center; gap: 4px; }
 .lc-wheel canvas { touch-action: none; cursor: crosshair; }
 .lc-wheel-label { color: var(--text-label); font-size: 12px; }
@@ -432,9 +472,19 @@ body.panel-shut .panel { display: none; }
 }
 .lc-tile:hover { background: var(--hover); }
 .lc-tile span { color: var(--text-dim); }
+/* a gradient picked and not drawn yet */
+.lc-tile[aria-pressed="true"] { background: var(--accent); color: #fff; }
+.lc-tile[aria-pressed="true"] span { color: #fff; }
+/* (phones, once there is a mask) the tiles as a row of icons */
+.lc-tiles.small { grid-template-columns: repeat(5, 1fr); padding-top: 4px; }
+.lc-tiles.small .lc-tile { height: 38px; }
 .lc-masks { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; }
 .lc-mask { display: flex; align-items: center; border-radius: 4px; }
 .lc-mask.selected { background: var(--pressed); }
+.lc-mask-more { visibility: hidden; }
+.lc-mask:hover .lc-mask-more, .lc-mask.selected .lc-mask-more, .lc-mask-more:focus-visible { visibility: visible; }
+@media (hover: none) { .lc-mask-more { visibility: visible; } }
+.lc-mask-rename { flex: 1; min-width: 0; margin: 2px 4px; }
 .lc-mask-name { flex: 1; min-height: 30px; padding: 0 8px; border: 0; background: none; color: var(--text); text-align: left; cursor: pointer; }
 .lc-component { display: flex; align-items: center; gap: 8px; padding: 0 0 0 18px; min-height: 26px; color: var(--text-label); font-size: 12px; }
 .lc-op { width: 14px; text-align: center; color: var(--text-dim); }
@@ -490,22 +540,23 @@ body.fullview .toast { bottom: calc(max(16px, env(safe-area-inset-bottom)) + 64p
   /* a low panel under a photo as wide as the screen: one Edit category at a time, the categories
      in a row along the bottom (as phone photo editors have them), the tools under that */
   .panel { width: auto; flex: 0 0 auto; height: auto; border-left: 0; border-top: 1px solid var(--divider); }
-  .panel-tabs, .histogram, .lc-panel-header { display: none; }
+  .panel-tabs, .histogram-box, .lc-panel-header { display: none; }
   /* as tall as what it holds, up to a limit (then it scrolls): a category of two sliders leaves the
      photo the rest, as the phone editors' panels do. Shut by the active tool again (or a category,
      folded by itself again). */
   .panel-body { flex: 0 0 auto; box-sizing: border-box; height: auto; max-height: clamp(160px, 27dvh, 290px); padding-bottom: 12px; }
   .panel-foot { flex: 0 0 auto; border-top: 1px solid var(--divider); }
-  .lc-cats { position: relative; display: flex; align-items: center; gap: 2px; padding: 5px 6px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
+  /* (as low as a finger allows: what the row doesn't take, the photo has) */
+  .lc-cats { position: relative; display: flex; align-items: center; gap: 2px; padding: 3px 6px; overflow-x: auto; scrollbar-width: none; overscroll-behavior-x: contain; }
   .lc-cats::-webkit-scrollbar { display: none; }
   .lc-cat {
     /* (wide enough that the last category on screen shows only in part: the row scrolls) */
-    flex: 0 0 auto; min-width: 66px; height: 54px; padding: 0 8px;
-    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
+    flex: 0 0 auto; min-width: 62px; height: 44px; padding: 0 8px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 3px;
     border: 0; border-radius: 8px; background: transparent; color: var(--icon); cursor: pointer;
     -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
   }
-  .lc-cat-label { font-size: 11px; line-height: 1; white-space: nowrap; }
+  .lc-cat-label { font-size: 10.5px; line-height: 1; white-space: nowrap; }
   .lc-cat[aria-selected="true"], .lc-cat[aria-pressed="true"] { background: var(--pressed); color: var(--text); }
   .lc-cat:active { background: var(--hover); }
   .lc-cat-sep { flex: 0 0 1px; height: 30px; margin: 0 4px; background: var(--button-border); }
@@ -597,6 +648,7 @@ body.fullview .toast { bottom: calc(max(16px, env(safe-area-inset-bottom)) + 64p
 @media (max-width: 699px), (max-height: 499px) and (pointer: coarse) {
   .bottombar { display: none; }
   .tb-btn.phone-only { display: inline-flex; }
+  .tb-btn.desktop-only { display: none; }
   .workspace { padding-top: env(safe-area-inset-top); }
   .topbar {
     position: absolute; z-index: 5; top: 0; left: 0; right: 0; min-height: 0; align-items: flex-start;
@@ -627,9 +679,10 @@ body.fullview .toast { bottom: calc(max(16px, env(safe-area-inset-bottom)) + 64p
      and corners are the photo's, and must be in reach; its ratio is written between bar and photo */
   body.cropping .stage-col { padding: 90px 12px 12px; }
   body.cropping #cropBadge { top: 60px; }
-  /* a finger (or the pen) on the photo: the bars over it step aside, after a moment, so a quick tap doesn't flicker them */
-  body.touching .topbar, body.touching .stage-tabs { opacity: 0; transition: opacity .15s .15s; }
-  body.touching .topbar *, body.touching .stage-tabs * { pointer-events: none; }
+  /* a finger (or the pen) on the photo, or on a slider, wheel or curve under it (app.js wireInput):
+     the bars over the photo step aside, after a moment, so a quick tap doesn't flicker them */
+  body.touching .topbar, body.touching .stage-tabs, body.adjusting .topbar, body.adjusting .stage-tabs { opacity: 0; transition: opacity .15s .15s; }
+  body.touching .topbar *, body.touching .stage-tabs *, body.adjusting .topbar *, body.adjusting .stage-tabs * { pointer-events: none; }
   body.fullview .stage-tabs { display: none; }
   /* a message while working sits over the tabs' band */
   .busy { bottom: 60px; }
@@ -650,3 +703,11 @@ body.fullview .toast { bottom: calc(max(16px, env(safe-area-inset-bottom)) + 64p
   .panel-tabs { display: none; }
   .histogram { height: 64px; }
 }
+
+/* the crop's Custom… and Edit List… dialogs */
+.lc-aspect-dialog form { display: flex; flex-direction: column; gap: 10px; }
+.lc-aspect-dialog .lc-num { width: 96px; }
+.lc-aspect-list { display: flex; flex-direction: column; gap: 4px; max-height: 55vh; overflow: auto; }
+.lc-aspect-row { gap: 2px; }
+/* the White Balance Selector's options, while it is armed */
+.lc-wb-options { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding-bottom: 6px; }

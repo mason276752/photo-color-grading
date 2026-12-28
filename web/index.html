@@ -18,6 +18,8 @@
     <button id="openBtn" class="tb-btn" type="button" disabled>Open</button>
     <span class="file-name" id="fileName"></span>
     <button id="closeBtn" class="tb-btn small icon" type="button" hidden></button>
+    <!-- LightCraft's Photo menu: what this page does of it (Auto Fix, Convert Negative, Update to Current Process…) -->
+    <button id="photoBtn" class="tb-btn small desktop-only" type="button" disabled>Photo</button>
     <span class="grow"></span>
     <!-- phones: one capsule floating over the photo's top, as the phone editors have it -->
     <span class="top-actions" id="topActions">
@@ -66,7 +68,12 @@
 
     <aside class="panel" id="panel">
       <div class="panel-tabs"><span class="panel-tab" data-t="Tools">Tools</span></div>
-      <canvas id="histogram" class="histogram" aria-hidden="true"></canvas>
+      <!-- the histogram, with the clipping warnings' corner buttons (J shows or hides both) -->
+      <div class="histogram-box" id="histogramBox">
+        <canvas id="histogram" class="histogram" aria-hidden="true"></canvas>
+        <button id="clipShadowsBtn" class="clip-btn left" type="button" aria-pressed="false" disabled></button>
+        <button id="clipHighlightsBtn" class="clip-btn right" type="button" aria-pressed="false" disabled></button>
+      </div>
       <div class="panel-body" id="panelBody"></div>
       <div class="panel-foot" id="panelFoot"></div>
     </aside>

@@ -54,8 +54,9 @@ pub fn new_session(originals: &Originals) -> Session {
     let o = originals.clone();
     s.media.file_loader = Some(Arc::new(move |path: &str, max_edge: usize, with: lightcraft_engine::media::RawDecode<'_>| {
         let bytes = bytes_of(&o, path)?;
-        // (Remove Hot Pixels runs in the browser too, since upstream's timer is `web_time`: #4017)
-        lightcraft_engine::files::load_bytes_decoded(&bytes, max_edge, lightcraft_engine::media::RawDecode { dcp: None, outliers: with.outliers })
+        // (Remove Hot Pixels runs in the browser too, since upstream's timer is `web_time`: #4017;
+        // the rest of what the decode is asked for passes through, as in upstream's web store)
+        lightcraft_engine::files::load_bytes_decoded(&bytes, max_edge, lightcraft_engine::media::RawDecode { dcp: None, ..with })
     }));
     let o = originals.clone();
     s.media.file_probe = Some(Arc::new(move |path: &str| lightcraft_engine::files::probe_bytes(path, &bytes_of(&o, path)?)));
@@ -203,6 +204,22 @@ pub fn execute(s: &mut Session, id: &str, params: &Value) -> Result<Value, Strin
     s.execute(id, params).map_err(|e| e.to_string())
 }
 
+/// Photo ▸ Convert Negative (`photo.convertNegative` in LightCraft's `menus/run.rs`): every
+/// selected frame that isn't converted, shown and measured yet is converted and measured on its
+/// own scan, in one undo step; the ones that are ready are left as they are. Returns
+/// `develop.negative`'s answer (`notMeasured` when a scan has no tonal range), or `{}` when every
+/// frame was ready.
+pub fn convert_negative(s: &mut Session) -> Result<Value, String> {
+    let ready = |s: &Session, id: PhotoId| {
+        s.develop_of(id).is_some_and(|d| d.negative.enabled && d.section_enabled("negative") && d.negative.measured.is_some())
+    };
+    let todo: Vec<u64> = s.selected().into_iter().filter(|id| !ready(s, *id)).map(|id| id.0).collect();
+    if todo.is_empty() {
+        return Ok(json!({}));
+    }
+    execute(s, "develop.negative", &json!({"photos": todo}))
+}
+
 /// Import the file at `path` (already in the originals) and make it the active photo.
 pub fn import(s: &mut Session, path: &str) -> Result<PhotoId, String> {
     let report = execute(s, "library.import", &json!({"paths": [path]}))?;
@@ -250,6 +267,9 @@ pub fn photo_facts(s: &Session, id: PhotoId, camera: &str) -> Value {
         "kelvin": p.develops_raw() && !p.relative_wb(),
         "lens": p.embedded_lens.is_some(),
         "localTone": info.local_tone.is_some(),
+        // on an older rendering process: Photo ▸ Update to Current Process applies
+        // (`develop.updateProcess`, docs/process-versions.md)
+        "processOutdated": s.develop_of(id).is_some_and(|d| d.process.is_outdated()),
     })
 }
 
@@ -297,12 +317,18 @@ pub fn parametric_curve(s: &Session, id: PhotoId) -> Vec<f64> {
 
 /// What the editing tools have selected, and whether there is something to undo or redo.
 pub fn tool_state(s: &Session) -> Value {
-    // masks whose adjustments change the photo: their overlay shows only when asked for
-    // (`overlay_shown` in crates/ui-egui/src/panels/detail.rs)
+    // masks that change the photo (an adjustment, or Point Color samples of their own): their
+    // overlay shows only when asked for (`mask_has_settings` in crates/ui-egui/src/panels/detail.rs)
     let with_settings: Vec<u32> = s
         .active()
         .and_then(|id| s.develop_of(id))
-        .map(|d| d.masks.iter().filter(|m| m.adjust != lightcraft_engine::develop::LocalAdjustments::default()).map(|m| m.id).collect())
+        .map(|d| {
+            d.masks
+                .iter()
+                .filter(|m| m.adjust != lightcraft_engine::develop::LocalAdjustments::default() || !m.point_colors.is_empty())
+                .map(|m| m.id)
+                .collect()
+        })
         .unwrap_or_default();
     json!({
         "maskSettings": with_settings,
@@ -335,6 +361,11 @@ pub fn controls_json() -> Value {
         });
         if !linear {
             v["positions"] = Value::from((0..=1000).map(|i| c.value_at(f64::from(i) / 1000.0)).collect::<Vec<f64>>());
+        }
+        // what the photo shows while the slider is dragged with Alt held (clipping, greyscale,
+        // sharpening detail or mask, a mixer band's range: `Overlay::for_control`)
+        if Overlay::for_control(c.id).is_some() {
+            v["altPreview"] = Value::from(true);
         }
         v
     };
@@ -369,7 +400,7 @@ impl Look {
 /// Photo `id`'s settings with `look`: a profile in place of its own, at 100 % unless it is the
 /// applied one (`with_profile_id` in panels/profiles.rs); a preset applied at 100 % as
 /// `preset.apply` would (`Session::preset_applied`, as panels/presets.rs previews it).
-fn look_settings(s: &Session, id: PhotoId, look: &Look) -> Result<lightcraft_engine::develop::DevelopSettings, String> {
+fn look_settings(s: &mut Session, id: PhotoId, look: &Look) -> Result<lightcraft_engine::develop::DevelopSettings, String> {
     match look {
         Look::Profile(profile) => {
             if lightcraft_engine::presets::profile(profile).is_none() {
@@ -406,6 +437,13 @@ pub fn presets_json(s: &Session) -> Vec<Value> {
     s.presets.iter().map(|p| json!({"id": p.id, "name": p.name, "group": p.group, "favorite": p.favorite, "builtin": p.builtin})).collect()
 }
 
+/// The preset groups that are more than the presets in them: `created`, the user's own groups made
+/// by name (listed while empty), and `favorite`, the starred groups (built-in ones included),
+/// listed before the others (`preset.createGroup`, `preset.favoriteGroup`).
+pub fn preset_groups_json(s: &Session) -> Value {
+    json!({"created": s.presets.created_groups(), "favorite": s.presets.favorite_groups()})
+}
+
 /// What the Info and Keywords panels show of photo `id` (LightCraft's right/info.rs and
 /// keywording.rs): the camera card, rating, colour label, the IPTC fields `photo.setMeta` edits
 /// (under its names), the capture time and the keywords.
@@ -440,7 +478,12 @@ pub fn photo_meta(s: &Session, id: PhotoId) -> Value {
         "city": m.city,
         "state": m.state,
         "country": m.country,
+        "countryCode": m.country_code,
         "gps": m.gps.map(|(la, lo)| [la, lo]),
+        // what was shot on a film photo (the Film group of right/info.rs)
+        "filmStock": m.film_stock,
+        "filmCamera": m.film_camera,
+        "filmLens": m.film_lens,
         "keywords": m.keywords,
     })
 }
@@ -461,6 +504,56 @@ pub fn mask_views_json() -> Vec<Value> {
     MaskView::ALL.iter().map(|v| Value::from(v.name())).collect()
 }
 
+/// Convert Negative's film presets in menu order, `[{name, tone, look}]`: the name
+/// `develop.negative` takes, and the preset's own tone profile and colour look (the panel's "From
+/// Preset (…)" entries). LightCraft's film model, as `panels/negative.rs` lists it.
+pub fn film_presets_json() -> Vec<Value> {
+    use lightcraft_engine::pipeline::negative::film::PRESETS;
+    PRESETS.iter().map(|p| json!({"name": p.name, "tone": p.tone.name(), "look": p.look.name()})).collect()
+}
+
+/// The crop aspect menu's own part (the ratios saved under a name, the built-in ones hidden) as
+/// the session holds it: what the desktop and web apps keep in their `ui.json`
+/// (`cmd/crop_aspects.rs`); the page keeps it in the browser.
+pub fn crop_aspects_json(s: &Session) -> Value {
+    serde_json::to_value(&s.crop_aspects).unwrap_or(Value::Null)
+}
+
+/// Give the session the crop aspect list kept from an earlier visit (entries that don't read are
+/// left out, as LightCraft reads its `ui.json`).
+pub fn set_crop_aspects(s: &mut Session, v: &Value) -> Result<(), String> {
+    s.crop_aspects = serde_json::from_value(v.clone()).map_err(|e| format!("crop aspects: {e}"))?;
+    Ok(())
+}
+
+/// Point Color's field for one sample (`panels/edit/point_color_field.rs`), as OkLCh colours
+/// `[l, c, h°]` the page paints: `field`, `n` × `n` row by row from the top, the colour the render
+/// makes of the sample at a hue shift of −100 … 100 across and a saturation shift of 100 … −100
+/// down (its other settings as they are); `strip`, `bands` colours from the bottom up at a
+/// luminance shift of −100 … 100; and `sampled` / `shifted`, the sample's colour before and after
+/// its shifts. `sample` is the sample as the settings JSON holds it.
+pub fn point_color_field(sample: &Value, n: usize, bands: usize) -> Result<Value, String> {
+    use lightcraft_engine::develop::PointColor;
+    let p: PointColor = serde_json::from_value(sample.clone()).map_err(|e| format!("point colour sample: {e}"))?;
+    let shifted = |p: &PointColor| {
+        let lch = [p.lum as f32, p.chroma as f32, (p.hue as f32).to_radians()];
+        let [l, c, h] = lightcraft_engine::pipeline::colorops::mask_point_input(std::slice::from_ref(p), lch);
+        let round = |v: f32| (f64::from(v) * 1e5).round() / 1e5;
+        json!([round(l), round(c), round(h.to_degrees())])
+    };
+    let (n, bands) = (n.clamp(2, 64), bands.clamp(2, 128));
+    let last = (n - 1) as f64;
+    let mut field = Vec::with_capacity(n * n);
+    for row in 0..n {
+        for col in 0..n {
+            let at = PointColor { hue_shift: col as f64 / last * 200.0 - 100.0, sat_shift: 100.0 - row as f64 / last * 200.0, ..p };
+            field.push(shifted(&at));
+        }
+    }
+    let strip: Vec<Value> = (0..bands).map(|i| shifted(&PointColor { lum_shift: (i as f64 + 0.5) / bands as f64 * 200.0 - 100.0, ..p })).collect();
+    Ok(json!({"n": n, "field": field, "strip": strip, "sampled": [p.lum, p.chroma, p.hue], "shifted": shifted(&p)}))
+}
+
 // ---------------------------------------------------------------------------------------------
 // Rendering
 
@@ -477,6 +570,9 @@ pub struct ViewRequest {
     /// The photo with this look (a profile or a preset), nothing committed: the hover preview of
     /// the profile browser and the Presets panel (LightCraft's `request_hover` in panels/detail.rs).
     pub look: Option<Look>,
+    /// Color Grading's Blending previewed at full saturation (Alt held while it is dragged:
+    /// `RenderJob::with_saturated_grading`).
+    pub saturated_grading: bool,
 }
 
 impl ViewRequest {
@@ -492,14 +588,16 @@ impl ViewRequest {
             overlay: v.get("overlay").map(overlay_from_json).unwrap_or_default(),
             warp_grid: b("warpGrid", false),
             look: Look::from_json(v),
+            saturated_grading: b("saturatedGrading", false),
         }
     }
 }
 
 /// An overlay drawn into the render, from the page's JSON:
 /// `{kind: "mask", id, view?, color?, opacity?}` | `{kind: "allMasks", …}` | `{kind: "spots", threshold}` |
-/// `{kind: "pointColor", index}` | `{kind: "control", id}` (the clipping / detail preview a slider
-/// shows while Alt is held, `Overlay::for_control`).
+/// `{kind: "pointColor", index}` | `{kind: "control", id}` (the clipping / detail / mixer band
+/// preview a slider shows while Alt is held, `Overlay::for_control`) | `{kind: "clipWarnings",
+/// shadows, highlights}`.
 pub fn overlay_from_json(v: &Value) -> Overlay {
     let num = |k: &str, d: f64| v.get(k).and_then(Value::as_f64).unwrap_or(d);
     let view = || v.get("view").and_then(Value::as_str).and_then(MaskView::parse).unwrap_or_default();
@@ -515,6 +613,11 @@ pub fn overlay_from_json(v: &Value) -> Overlay {
         "spots" => Overlay::Spots(num("threshold", 50.0).clamp(0.0, 100.0) as u8),
         "pointColor" => Overlay::PointColorRange(num("index", 0.0).clamp(0.0, 255.0) as u8),
         "control" => v.get("id").and_then(Value::as_str).and_then(Overlay::for_control).unwrap_or_default(),
+        // the histogram's clipping warnings (J, and its two corner buttons, each for its own end)
+        "clipWarnings" => Overlay::ClipWarnings {
+            shadows: v.get("shadows").and_then(Value::as_bool).unwrap_or(false),
+            highlights: v.get("highlights").and_then(Value::as_bool).unwrap_or(false),
+        },
         _ => Overlay::None,
     }
 }
@@ -545,6 +648,14 @@ pub fn render_view(s: &mut Session, id: PhotoId, req: &ViewRequest, stages: &Arc
         _ => s.loupe_job(id, req.w, req.h, req.apply_crop),
     };
     let mut job = job.ok_or("no such photo")?.with_overlay(req.overlay);
+    // (a Color Mixer band's range shows against grey without that band's own edits, as the
+    // desktop's loupe and histogram show it while Alt is held: panels/scopes.rs)
+    if matches!(req.overlay, Overlay::MixerBand { .. }) {
+        job = job.without_overlay_edits(req.overlay);
+    }
+    if req.saturated_grading && !req.before {
+        job = job.with_saturated_grading();
+    }
     if req.draft {
         job = job.draft();
     }

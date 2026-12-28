@@ -1,7 +1,11 @@
 // Remove (`lightcraft/crates/ui-egui/src/panels/right/crop.rs`, `remove`): the brush mode
 // (Remove, Content-Aware, Heal, Clone; None only selects and moves spots), Find Dust Spots, the
-// brush settings (which edit the selected spot too) and Visualize Spots. Spots are painted on the
-// photo (tools.js).
+// brush settings (which edit the selected spot too), Visualize Spots, and on a converted negative
+// Find Film Defects (`film_defects`). Spots are painted on the photo (tools.js).
+//
+// (LightCraft's own browser build leaves Find Film Defects out: it has no worker to search in, so
+// the page would hang until the search ends. This page's engine runs in a worker, so the search
+// runs there in place (`wait: true`) while the page says it is searching.)
 
 import { checkbox, divider, dropdown, el, hint, padded, row, subTitle, textButton } from '../widgets.js';
 import { panelHeader, plainSlider } from './common.js';
@@ -9,9 +13,19 @@ import { panelHeader, plainSlider } from './common.js';
 const MODES = [['', 'None'], ['remove', 'Remove'], ['fill', 'Content-Aware'], ['heal', 'Heal'], ['clone', 'Clone']];
 const MODE_NAMES = { heal: 'Heal', clone: 'Clone', remove: 'Remove', fill: 'Content-Aware' };
 
-export function structure(state) {
-  return JSON.stringify([state.photo?.id, (state.settings.spots || []).length, state.tools.activeSpot]);
+export function structure(state, ui) {
+  const d = state.settings;
+  return JSON.stringify([state.photo?.id, (d.spots || []).length, state.tools.activeSpot, negativeOn(state), hasCrop(state), ui?.filmDefectCrop]);
 }
+
+// Whether the photo is converted from a negative and shows so (`negative::enabled`).
+const negativeOn = (state) => !!state.settings.negative?.enabled && !(state.settings.disabled_sections || []).includes('negative');
+// Whether the photo has a crop (or a straighten angle): Find Film Defects can search only there.
+const hasCrop = (state) => {
+  const g = state.settings.crop?.geometry;
+  const r = g?.rect;
+  return !!g && (Math.abs(g.angle || 0) > 1e-9 || (r && (r.x0 > 1e-9 || r.y0 > 1e-9 || r.x1 < 1 - 1e-9 || r.y1 < 1 - 1e-9)));
+};
 
 export function render(app, root) {
   const { t, tf, state, ui } = app;
@@ -73,4 +87,40 @@ export function render(app, root) {
     [['auto', t('Auto')], ['always', t('Always')], ['selected', t('Selected')], ['never', t('Never')]],
     ui.toolOverlay, (m) => app.setUi({ toolOverlay: m }), { label: t('Tool Overlay'), title: app.tip('Tool Overlay', 'toolOverlay') },
   )));
+  if (negativeOn(state)) filmDefects(app, root);
+}
+
+// Find Film Defects: dust, hairs and scratches that are dark on the scan, healed before the
+// conversion; the whole scan or the crop, and how sensitive the search is.
+function filmDefects(app, root) {
+  const { t, tf, ui, state } = app;
+  root.append(divider());
+  root.append(padded(dropdown([['scan', t('Whole scan')], ['crop', t('Crop')]], ui.filmDefectCrop ? 'crop' : 'scan', (v) => app.setUi({ filmDefectCrop: v === 'crop' }), { label: t('Search'), title: t('Search') })));
+  const b = textButton(t('Find Film Defects'), () => {
+    const params = { wait: true };
+    if (app.ui.filmDefectSensitivity != null) params.sensitivity = app.ui.filmDefectSensitivity;
+    if (app.ui.filmDefectCrop) params.area = 'crop';
+    b.disabled = true;
+    app.busy(t('Finding film defects…'));
+    app.run('spot.findFilmDefects', params).then((r) => {
+      const n = r?.added ?? 0;
+      let text = n === 0 ? t('No film defects found') : tf('Healed {} film defect(s)', {}, n);
+      if (r?.truncated) text = `${text}. ${t('The scan has more marks than one search reads: search an area for the rest')}`;
+      app.toast(text, r?.truncated ? 6000 : 3200);
+    }).catch(() => {}).finally(() => {
+      b.disabled = false;
+      app.busy('');
+    });
+  }, { title: t('Heal the dust, hairs and scratches that are dark on a film scan, before conversion') });
+  b.dataset.action = 'findFilmDefects';
+  root.append(padded(b));
+  // (what the command searches by default: an area gets 75, the whole scan 35)
+  const cropped = ui.filmDefectCrop && hasCrop(state);
+  const def = cropped ? 75 : 35;
+  root.append(plainSlider(app, { id: 'ui.filmDefectSensitivity', label: 'Sensitivity', min: 0, max: 100, default: def, step: 1, decimals: 0 }, {
+    get: () => app.ui.filmDefectSensitivity ?? def,
+    on: (phase, v) => {
+      app.ui.filmDefectSensitivity = phase === 'reset' ? null : v;
+    },
+  }));
 }

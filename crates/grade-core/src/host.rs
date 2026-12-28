@@ -28,12 +28,17 @@ const ALLOWED: &[&str] = &[
     "photo.flipHorizontal",
     "photo.flipVertical",
     "photo.inspect",
-    // Presets (applying, creating, starring, renaming, deleting the library's own: not the files)
+    // Presets (applying, creating, starring, renaming, deleting the library's own: not the files),
+    // and groups of the user's own (made, renamed, deleted; any group starred)
     "preset.apply",
     "preset.create",
     "preset.delete",
     "preset.favorite",
     "preset.rename",
+    "preset.createGroup",
+    "preset.renameGroup",
+    "preset.deleteGroup",
+    "preset.favoriteGroup",
     // Info and Keywords: the photo's rating, colour label, IPTC fields and keywords
     "photo.setMeta",
     "photo.rate",
@@ -251,6 +256,22 @@ impl Host {
             "host.show" => return self.show(params["id"].as_u64().ok_or("host.show: missing id")?).map(|_| Value::Null),
             "host.select" => return self.select(params),
             "host.close" => return self.close(params),
+            // the crop's aspect list, which the page keeps between visits: `{set?}` → the list
+            "host.cropAspects" => {
+                if let Some(v) = params.get("set").filter(|v| !v.is_null()) {
+                    upstream::set_crop_aspects(&mut self.session, v)?;
+                }
+                return Ok(upstream::crop_aspects_json(&self.session));
+            }
+            // Point Color's field for a sample: `{sample, n?, bands?}` (no photo needed)
+            "host.pointColorField" => {
+                let n = |k: &str, d: u64| params.get(k).and_then(Value::as_u64).unwrap_or(d) as usize;
+                return upstream::point_color_field(&params["sample"], n("n", 24), n("bands", 48));
+            }
+            "host.convertNegative" => {
+                self.photo()?;
+                return upstream::convert_negative(&mut self.session);
+            }
             _ => {}
         }
         self.photo()?;
@@ -294,6 +315,8 @@ impl Host {
             "film": self.visit.iter().map(|p| upstream::film_cell(&self.session, *p)).collect::<Vec<_>>(),
             "meta": upstream::photo_meta(&self.session, id),
             "presets": upstream::presets_json(&self.session),
+            "presetGroups": upstream::preset_groups_json(&self.session),
+            "cropAspects": upstream::crop_aspects_json(&self.session),
         })
     }
 

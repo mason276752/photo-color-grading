@@ -110,7 +110,8 @@ export class Slider {
     // The browser's own slider drags without Shift. With Shift held, the moves below set the value
     // and whatever the browser's slider does meanwhile (jumping to the pointer) is undone.
     this.range.addEventListener('pointerdown', (e) => {
-      if (this.disabled) return;
+      // (a second finger on the slider being dragged: its preview, app.js wireInput; not a drag of its own)
+      if (this.disabled || this.dragging) return;
       this.dragging = true;
       this.drag = { id: e.pointerId, x: e.clientX, travel: 0, shift: e.shiftKey, fine: null, jump: null };
       // (anywhere on the page: the pointer needn't stay on the thin track)
@@ -307,7 +308,8 @@ export function row(...children) {
 
 // A section: chevron + title, the eye that turns the section's effect off and on (shown while
 // the pointer is on the header, or while it is off), and its body.
-export function section({ id, title, open, enabled, onToggle, onEye, body }) {
+// `changed`: a folded section whose values are set shows a small dot (`changed_mark`).
+export function section({ id, title, open, enabled, onToggle, onEye, body, changed = false }) {
   const s = el('section', 'lc-section');
   s.dataset.section = id;
   const head = el('div', 'lc-section-head');
@@ -317,6 +319,13 @@ export function section({ id, title, open, enabled, onToggle, onEye, body }) {
   btn.append(iconEl(open ? 'chevronDown' : 'chevronRight', 16), el('span', 'lc-section-title', t(title)));
   btn.addEventListener('click', onToggle);
   head.append(btn);
+  if (changed && !open) {
+    const dot = el('span', 'lc-changed-dot');
+    dot.setAttribute('role', 'img');
+    dot.setAttribute('aria-label', t('Changed'));
+    dot.title = t('Changed');
+    head.append(dot);
+  }
   if (onEye) {
     const eye = el('button', `lc-eye${enabled ? '' : ' off'}`);
     eye.type = 'button';
@@ -475,8 +484,9 @@ export function openMenu(btn, items, current, onPick) {
     if (hint) b.append(el('kbd', 'lc-menu-key', hint));
     b.addEventListener('click', () => {
       closeMenu();
-      onPick(value);
+      // (the button has the focus back first: what the pick opens, a menu or a dialog, takes it on)
       btn.focus();
+      onPick(value);
     });
     menu.append(b);
     if (!disabled) buttons.push(b);

@@ -6,6 +6,8 @@
 import { el } from './widgets.js';
 
 const MAX_SIDE = 4096;
+// (touch) how long a finger rests on the photo before the original shows
+const HOLD_MS = 380;
 
 export class Stage {
   constructor(app, root) {
@@ -27,6 +29,7 @@ export class Stage {
     this.overlay = el('canvas', 'overlay');
     root.append(this.overlay);
     this.pointers = new Map();
+    this.insets = { top: 0, bottom: 0 };
     this.bind();
     new ResizeObserver(() => this.resized()).observe(root);
   }
@@ -77,6 +80,8 @@ export class Stage {
       } else if (key === 'after') {
         const o = this.app.overlayFor();
         if (o) v.overlay = o;
+        // Blending dragged with Alt: the grading at full saturation (`with_saturated_grading`)
+        if (this.app.previewBlending()) v.saturatedGrading = true;
         // masks live on the photo before lens / perspective corrections: the tools need that warp
         if (this.app.ui.panel === 'masking') v.warpGrid = true;
       }
@@ -84,7 +89,9 @@ export class Stage {
     });
   }
 
-  // Where frame `key` is drawn, in stage pixels.
+  // Where frame `key` is drawn, in stage pixels. (Phones) a photo with height to spare sits clear
+  // of what floats over the stage, the top bar and an Edit category's tabs, as far as the spare
+  // allows; one that needs the whole height keeps it, under them (`measureInsets`).
   imageRect(key) {
     const f = this.frames[key];
     const b = this.boxes()[key];
@@ -97,7 +104,35 @@ export class Stage {
     }
     w *= this.zoom;
     h *= this.zoom;
-    return { x: b.x + (b.w - w) / 2 + this.pan.x, y: b.y + (b.h - h) / 2 + this.pan.y, w, h };
+    const free = b.h - h;
+    let y = b.y + free / 2;
+    const H = this.root.clientHeight;
+    const top = Math.max(0, this.insets.top - b.y), bottom = Math.max(0, b.y + b.h - (H - this.insets.bottom));
+    // (as the photo is zoomed in, its spare and with it the shift go to nothing: no jump)
+    if (free > 0 && top + bottom > 0) y = b.y + (free >= top + bottom ? top + (free - top - bottom) / 2 : (free * top) / (top + bottom));
+    return { x: b.x + (b.w - w) / 2 + this.pan.x, y: y + this.pan.y, w, h };
+  }
+
+  // The finger is still down where it was put, on no tool: the original, while it stays.
+  holdOriginal() {
+    const g = this.gesture, app = this.app;
+    if (!g?.pan || this.pointers.size !== 1 || app.dragging || app.ui.showOriginal || !app.state?.photo) return;
+    g.holding = true;
+    app.originalOf = null;
+    app.setUi({ showOriginal: true });
+  }
+
+  // (phones) How far the top bar reaches down over the stage, and an Edit category's tabs up it.
+  measureInsets() {
+    const app = this.app;
+    this.insets = { top: 0, bottom: 0 };
+    if (!app.phoneChrome || app.ui.fullscreen || document.body.classList.contains('cropping')) return;
+    const r = this.root.getBoundingClientRect();
+    const bar = document.querySelector('.top-actions')?.getBoundingClientRect();
+    const tabs = document.getElementById('stageTabs');
+    const band = tabs?.childElementCount ? tabs.getBoundingClientRect() : null;
+    if (bar?.height) this.insets.top = Math.max(0, bar.bottom + 6 - r.top);
+    if (band?.height) this.insets.bottom = Math.max(0, r.bottom - band.top);
   }
 
   resized() {
@@ -134,6 +169,7 @@ export class Stage {
 
   place() {
     const mode = this.mode();
+    this.measureInsets();
     const boxes = this.boxes();
     for (const [key, p] of Object.entries(this.panes)) {
       const b = boxes[key];
@@ -274,6 +310,8 @@ export class Stage {
       document.body.classList.add('touching');
       if (this.pointers.size === 2) {
         // a second finger: the tool's gesture gives way to a pinch
+        clearTimeout(this.holdTimer);
+        if (this.gesture?.holding) this.app.setUi({ showOriginal: false });
         if (this.gesture?.tool) this.app.tools.cancel(this.gesture.tool);
         const [a, b] = [...this.pointers.values()];
         this.gesture = { pinch: true, d: Math.hypot(a.x - b.x, a.y - b.y), zoom: this.zoom, mid: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
@@ -286,6 +324,10 @@ export class Stage {
       const panKey = e.button === 1 || this.app.keys.space;
       const tool = !panKey && this.mode() !== 'original' ? this.app.tools.down(this, p, e) : null;
       this.gesture = tool ? { tool } : { pan: true, last: p, start: p, moved: false };
+      // (touch) a finger held still on the photo shows the original until it lifts, as the phone
+      // editors have it; not while a slider is dragged (a second finger there is for its preview)
+      clearTimeout(this.holdTimer);
+      if (!tool && e.pointerType === 'touch') this.holdTimer = setTimeout(() => this.holdOriginal(), HOLD_MS);
       e.preventDefault();
     });
     o.addEventListener('pointermove', (e) => {
@@ -307,7 +349,10 @@ export class Stage {
         this.split = this.mode() === 'split' ? Math.min(1, Math.max(0, (p.x - b.x) / b.w)) : Math.min(1, Math.max(0, (p.y - b.y) / b.h));
         this.place();
       } else if (gst.pan) {
-        if (Math.hypot(p.x - gst.start.x, p.y - gst.start.y) > 3) gst.moved = true;
+        const d = Math.hypot(p.x - gst.start.x, p.y - gst.start.y);
+        if (d > 3) gst.moved = true;
+        // (a resting finger wavers a little: only a move puts the original off)
+        if (d > 8) clearTimeout(this.holdTimer);
         if (this.zoom > 1) {
           this.pan.x += p.x - gst.last.x;
           this.pan.y += p.y - gst.last.y;
@@ -323,8 +368,14 @@ export class Stage {
     const up = (e) => {
       this.pointers.delete(e.pointerId);
       if (!this.pointers.size) document.body.classList.remove('touching');
+      clearTimeout(this.holdTimer);
       const gst = this.gesture;
       if (!gst) return;
+      if (gst.holding) {
+        this.gesture = null;
+        this.app.setUi({ showOriginal: false });
+        return;
+      }
       if (gst.pinch) {
         if (this.pointers.size === 0) {
           this.gesture = null;
@@ -340,6 +391,8 @@ export class Stage {
     o.addEventListener('pointerup', up);
     o.addEventListener('pointercancel', (e) => {
       const gst = this.gesture;
+      clearTimeout(this.holdTimer);
+      if (gst?.holding) this.app.setUi({ showOriginal: false });
       if (gst?.tool) this.app.tools.cancel(gst.tool);
       this.pointers.delete(e.pointerId);
       if (!this.pointers.size) document.body.classList.remove('touching');

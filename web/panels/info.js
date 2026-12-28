@@ -1,6 +1,7 @@
 // Info (LightCraft's `panels/right/info.rs`): the camera card (camera, lens, size, file, the
 // capture settings), the rating and colour label, the IPTC fields (title, caption, copyright,
-// creator, location, GPS…) and All Metadata…, the file's every EXIF tag and XMP property. Edits go
+// creator, location, ISO country code, GPS…), the film it was shot on (stock, camera, lens) and
+// All Metadata…, the file's every EXIF tag and XMP property. Edits go
 // through `photo.setMeta`, `photo.rate` and `photo.label`: they stay in the library and go into
 // exports (as LightCraft's metadata policy lets them).
 
@@ -116,6 +117,7 @@ export function render(app, root) {
   field('City', 'city');
   field('State / Province', 'state');
   field('Country', 'country');
+  field('ISO Country Code', 'countryCode');
   // GPS: "latitude, longitude"; empty clears it
   const gps = el('input', 'lc-field');
   gps.value = m.gps ? `${m.gps[0].toFixed(6)}, ${m.gps[1].toFixed(6)}` : '';
@@ -131,6 +133,12 @@ export function render(app, root) {
   const gl = el('label', 'lc-labelled');
   gl.append(el('span', null, 'GPS'), gps);
   fields.append(gl);
+  // what was shot on a film photo (the camera card above names the scanner or the camera that
+  // copied it)
+  fields.append(el('div', 'lc-label-small', t('Film')));
+  field('Film stock', 'filmStock');
+  field('Film camera', 'filmCamera');
+  field('Film lens', 'filmLens');
   root.append(padded(fields));
 
   // All Metadata…: the file's every EXIF tag and XMP property

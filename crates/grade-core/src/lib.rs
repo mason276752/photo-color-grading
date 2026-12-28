@@ -31,5 +31,6 @@ pub fn catalog() -> Value {
         "maskViews": upstream::mask_views_json(),
         "accept": upstream::accept_list(),
         "settingsGroups": upstream::settings_groups_json(),
+        "filmPresets": upstream::film_presets_json(),
     })
 }

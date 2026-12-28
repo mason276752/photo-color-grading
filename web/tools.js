@@ -5,6 +5,8 @@
 // targeted adjustment (drag up or down on the photo). Every change is a LightCraft command; a
 // drag is one undo step (`develop.beginInteraction` … `develop.endInteraction`).
 
+import { colorRangeComponent, drawHint } from './panels/masking.js';
+
 const WHITE = 'rgba(255,255,255,.95)';
 const DIM = 'rgba(255,255,255,.55)';
 const SHADOW = 'rgba(0,0,0,.45)';
@@ -34,7 +36,10 @@ export class Tools {
     const { panel, tool, fullscreen } = this.app.ui;
     if (fullscreen) return null;
     if (tool.startsWith('tat:')) return 'tat';
-    if (tool === 'wbPicker' || tool === 'pointColor' || (tool === 'colorRange' && panel === 'masking')) return 'pick';
+    if (tool === 'wbPicker' || tool === 'pointColor' || ((tool === 'colorRange' || tool === 'maskPointColor') && panel === 'masking')) return 'pick';
+    if ((tool === 'negBase' || tool === 'negGray') && panel === 'negative') return 'pick';
+    // Linear / Radial Gradient picked and not drawn yet: a drag on the photo draws it (#2311)
+    if (tool.startsWith('draw:') && panel === 'masking') return 'draw';
     if (panel === 'crop') return 'crop';
     if (panel === 'remove') return 'remove';
     if (panel === 'masking') return 'masking';
@@ -50,10 +55,84 @@ export class Tools {
     return this.app.state?.settings || {};
   }
 
+  // The White Balance Selector's square, odd, 5–101 pixels of a 2560 px source.
+  wbSize() {
+    const n = this.app.ui.wbSampleSize;
+    return Number.isInteger(n) && n % 2 === 1 && n >= 5 && n <= 101 ? n : 25;
+  }
+
+  // The loupe's reading at the pointer (`develop.wbSample`: the mean the pick would sample, with
+  // the white balance applied, in sRGB percent), asked for at most every 80 ms.
+  wbReading(stage, p) {
+    const app = this.app;
+    if (app.ui.tool !== 'wbPicker' || app.ui.wbLoupe === false || !p || !stage.onAfter(p)) return;
+    const n = stage.toNorm(p);
+    if (!n) return;
+    this.wbWant = n;
+    if (this.wbTimer) return;
+    this.wbTimer = setTimeout(() => {
+      this.wbTimer = 0;
+      const at = this.wbWant;
+      app.run('develop.wbSample', { x: at.x, y: at.y, size: this.wbSize() }, { slot: 'wbSample', query: true, quiet: true }).then((r) => {
+        this.wbRead = { at, rgb: r?.rgb };
+        stage.draw();
+      }).catch(() => {});
+    }, 80);
+  }
+
+  // The loupe: the pixels round the point a pick would sample, magnified, with the square it reads
+  // and the reading, beside the point and never over it (`detail/wb_loupe.rs`).
+  drawWbLoupe(g, stage) {
+    const app = this.app;
+    const p = stage.hover;
+    if (app.ui.tool !== 'wbPicker' || app.ui.wbLoupe === false || !p || stage.gesture || !stage.onAfter(p)) return;
+    const r = stage.imageRect('after');
+    const f = stage.frame('after');
+    const src = stage.panes?.after?.canvas;
+    if (!r || !f || !src) return;
+    const fx = ((p.x - r.x) / r.w) * f.width, fy = ((p.y - r.y) / r.h) * f.height;
+    const cells = 15, side = 168, pad = 8, gap = 24;
+    const box = side + 2 * pad, below = 22;
+    // right of the point and above it, else wherever there is room
+    const W = stage.root.clientWidth, H = stage.root.clientHeight;
+    let x = p.x + gap, y = p.y - gap - box - below;
+    if (x + box > W) x = p.x - gap - box;
+    if (y < 0) y = p.y + gap;
+    g.save();
+    g.fillStyle = 'rgba(28,28,28,.92)';
+    g.strokeStyle = 'rgba(255,255,255,.18)';
+    g.lineWidth = 1;
+    g.beginPath();
+    g.roundRect(x, y, box, box + below, 6);
+    g.fill();
+    g.stroke();
+    g.imageSmoothingEnabled = false;
+    g.drawImage(src, Math.round(fx) - (cells - 1) / 2, Math.round(fy) - (cells - 1) / 2, cells, cells, x + pad, y + pad, side, side);
+    // the square the pick reads, in the loupe's cells
+    const perFrame = (stage.longUnits().L * (f.width / r.w) * this.wbSize()) / 2560;
+    const sq = Math.max(side / cells, Math.min(side, (perFrame * side) / cells));
+    const cx = x + pad + side / 2, cy = y + pad + side / 2;
+    g.strokeStyle = 'rgba(0,0,0,.6)';
+    g.lineWidth = 3;
+    g.strokeRect(cx - sq / 2, cy - sq / 2, sq, sq);
+    g.strokeStyle = '#fff';
+    g.lineWidth = 1.5;
+    g.strokeRect(cx - sq / 2, cy - sq / 2, sq, sq);
+    const rgb = this.wbRead?.rgb;
+    g.fillStyle = 'rgba(236,236,236,.9)';
+    g.font = '12px system-ui, sans-serif';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    const text = rgb ? `R ${rgb[0].toFixed(1)}   G ${rgb[1].toFixed(1)}   B ${rgb[2].toFixed(1)}` : '…';
+    g.fillText(text, x + box / 2, y + box + below / 2 - 2);
+    g.restore();
+  }
+
   cursor(stage, p) {
+    this.wbReading(stage, p);
     const k = this.kind();
     if (k === 'tat') return 'ns-resize';
-    if (k === 'pick' || k === 'redeye') return 'crosshair';
+    if (k === 'pick' || k === 'redeye' || k === 'draw') return 'crosshair';
     if (k === 'remove') return this.spotAt(stage, p) ? 'grab' : this.app.ui.removeMode ? 'none' : null;
     if (k === 'masking') {
       this.hoverPin(stage, p);
@@ -84,8 +163,15 @@ export class Tools {
         app.begin('Targeted Adjustment');
         return { kind: 'tat', at: n, acc: 0, last: p };
       }
+      case 'draw': {
+        // `draw:<kind>[:<op>]`: a new mask, or with `op` a component of the selected one
+        const [, kind, op] = app.ui.tool.split(':');
+        const onPhoto = !op || this.onPhoto(this.activeMask());
+        return { kind: 'draw', shape: kind, op, onPhoto, start: p, a: stage.maskNorm(p, onPhoto), made: null };
+      }
       case 'pick':
-        return { kind: 'pick', start: p, n };
+        // (the Color Range eyedropper also draws a rectangle: its colours are sampled)
+        return { kind: 'pick', start: p, n, at: p, area: app.ui.tool === 'colorRange' };
       case 'crop':
         return this.cropDown(stage, p, n, e);
       case 'remove':
@@ -153,6 +239,17 @@ export class Tools {
       case 'mask-grip':
         this.gripMove(g, stage, p, e);
         return;
+      case 'draw':
+        this.drawMove(g, stage, p, e);
+        return;
+      case 'pick':
+        if (g.area) {
+          // the rectangle stays on the photo's pane
+          const r = stage.imageRect('after');
+          g.at = r ? { x: Math.min(r.x + r.w, Math.max(r.x, p.x)), y: Math.min(r.y + r.h, Math.max(r.y, p.y)) } : p;
+          stage.draw();
+        }
+        return;
     }
   }
 
@@ -163,18 +260,44 @@ export class Tools {
       case 'tat':
         app.end();
         return;
+      case 'draw':
+        if (g.made === 'pending') {
+          // (let go before the gradient came back: it takes the last place, then the step ends)
+          g.next = { p, e: { altKey: e.altKey, shiftKey: e.shiftKey } };
+          g.ending = true;
+        } else if (g.made) {
+          this.drawMove(g, stage, p, e);
+          app.end();
+        } else if (dist(g.start, p) < 2) drawHint(app);
+        return;
       case 'pick': {
-        if (dist(g.start, p) > 6 || !n) return;
         const tool = app.ui.tool;
+        if (g.area && dist(g.start, g.at) > 6) {
+          const a = stage.toNorm(g.start), b = stage.toNorm(g.at);
+          if (a && b) this.sampleArea(a, b, !!e.shiftKey);
+          stage.draw();
+          return;
+        }
+        if (dist(g.start, p) > 6 || !n) return;
         if (tool === 'wbPicker') {
-          app.run('develop.wbPick', { x: n.x, y: n.y });
-          app.setUi({ tool: '' });
+          app.run('develop.wbPick', { x: n.x, y: n.y, size: this.wbSize() });
+          if (app.ui.wbCloseAfterPick !== false) app.setUi({ tool: '' });
         } else if (tool === 'pointColor') {
           app.run('pointColor.pick', { x: n.x, y: n.y }).then((r) => app.setUi({ pointColor: r?.index ?? 0 }));
           app.setUi({ tool: '' });
         } else if (tool === 'colorRange') {
           // (the colour under the pointer on the edit: the frame's own coordinates, as upstream)
-          app.run('mask.sampleColor', { x: n.x, y: n.y, add: !!e.shiftKey });
+          const component = colorRangeComponent(app);
+          app.run('mask.sampleColor', { x: n.x, y: n.y, add: !!e.shiftKey, ...(component != null ? { component } : {}) });
+        } else if (tool === 'maskPointColor') {
+          // into the selected mask's samples; a refusal (8 samples) says why
+          app.run('mask.pointColor.pick', { x: n.x, y: n.y }).then((r) => app.setUi({ maskPointColor: r?.index ?? 0 })).catch(() => {});
+          app.setUi({ tool: '' });
+        } else if (tool === 'negBase' || tool === 'negGray') {
+          // (a point of the scan itself, before a lens or perspective warp moved it)
+          const at = stage.maskNorm(p, true) || n;
+          app.run('develop.negativePick', { x: at.x, y: at.y, target: tool === 'negBase' ? 'base' : 'gray' }).catch(() => {});
+          app.setUi({ tool: '' });
         }
         return;
       }
@@ -218,7 +341,8 @@ export class Tools {
   cancel(g) {
     if (!g) return;
     const app = this.app;
-    if (['tat', 'crop-handle', 'crop-rotate'].includes(g.kind)) app.end();
+    if (['tat', 'crop-handle', 'crop-rotate'].includes(g.kind) || (g.kind === 'draw' && g.made && g.made !== 'pending')) app.end();
+    else if (g.kind === 'draw' && g.made === 'pending') g.ending = true;
     else if ((g.kind === 'spot-move' || g.kind === 'mask-grip') && g.began) app.end();
     else if (g.kind === 'stroke' && g.mask && g.live) app.end();
     if (g.kind === 'mask-grip' || g.kind === 'stroke') app.maskGesture = false;
@@ -742,11 +866,97 @@ export class Tools {
     return runs;
   }
 
+  // A gradient being drawn (`draw_gradient` in detail/masks.rs): once the pointer has moved, the
+  // gradient is made where `drawn_linear` / `drawn_radial` put it, the tool is put down, and the
+  // rest of the drag goes on drawing it, all one undo step. ⇧ and ⌥ as in Lightroom Classic.
+  drawMove(g, stage, p, e) {
+    const app = this.app;
+    const b = stage.maskNorm(p, g.onPhoto);
+    if (!b || !g.a) return;
+    if (!g.made) {
+      if (dist(g.start, p) < 2) return;
+      g.made = 'pending';
+      app.setUi({ tool: '' });
+      app.begin(g.op ? 'Edit Mask' : 'Add Mask');
+      const params = { kind: g.shape, ...this.drawnShape(g, stage, b, e) };
+      if (g.op) params.op = g.op;
+      app.run(g.op ? 'mask.addComponent' : 'mask.add', params).then(() => {
+        const m = this.activeMask();
+        g.made = m ? { id: m.id, comp: (m.components?.length ?? 1) - 1 } : null;
+        if (g.made && g.next) this.drawMove(g, stage, g.next.p, g.next.e);
+        if (g.ending || !g.made) app.end();
+      }).catch(() => {
+        g.made = null;
+        app.end();
+      });
+      return;
+    }
+    if (g.made === 'pending') {
+      g.next = { p, e: { altKey: e.altKey, shiftKey: e.shiftKey } };
+      return;
+    }
+    const shape = { ...currentMaskShape(app, g.made.id, g.made.comp) };
+    const d = this.drawnShape(g, stage, b, e);
+    if (g.shape === 'linear') Object.assign(shape, { start: { x: d.start[0], y: d.start[1] }, end: { x: d.end[0], y: d.end[1] } });
+    else Object.assign(shape, { center: { x: d.center[0], y: d.center[1] }, rx: d.rx, ry: d.ry });
+    app.run('mask.update', { id: g.made.id, component: g.made.comp, shape }, { slot: 'mask.draw' });
+  }
+
+  // `drawn_linear` / `drawn_radial`: from where the drag began (`g.a`) to `b`, in the mask's
+  // coordinates. Linear: from a (full effect) to b; ⇧ keeps it level or upright, ⌥ draws it out
+  // both ways. Radial: an upright ellipse centred on a with a corner at b; ⌥ puts them at opposite
+  // corners, ⇧ makes it a circle.
+  drawnShape(g, stage, b, e) {
+    const a = g.a;
+    const { lx, ly } = stage.longUnits();
+    if (g.shape === 'linear') {
+      const end = { ...b };
+      if (e.shiftKey) {
+        if (Math.abs((b.x - a.x) / lx) >= Math.abs((b.y - a.y) / ly)) end.y = a.y;
+        else end.x = a.x;
+      }
+      const start = e.altKey ? { x: 2 * a.x - end.x, y: 2 * a.y - end.y } : a;
+      return { start: [start.x, start.y], end: [end.x, end.y] };
+    }
+    let dx = (b.x - a.x) / lx, dy = (b.y - a.y) / ly;
+    if (e.shiftKey) {
+      const side = Math.max(Math.abs(dx), Math.abs(dy));
+      dx = Math.sign(dx || 1) * side;
+      dy = Math.sign(dy || 1) * side;
+    }
+    if (e.altKey) return { center: [a.x + (dx / 2) * lx, a.y + (dy / 2) * ly], rx: Math.max(0.01, Math.abs(dx / 2)), ry: Math.max(0.01, Math.abs(dy / 2)) };
+    return { center: [a.x, a.y], rx: Math.max(0.01, Math.abs(dx)), ry: Math.max(0.01, Math.abs(dy)) };
+  }
+
+  // The colours of the rectangle between normalized points `a` and `b` (`sample_color_area`).
+  sampleArea(a, b, add) {
+    const app = this.app;
+    const component = colorRangeComponent(app);
+    app.run('mask.sampleColor', { x: a.x, y: a.y, x2: b.x, y2: b.y, add, ...(component != null ? { component } : {}) }).then((v) => {
+      if (v?.added === 0) app.toast(app.t(v.leftOut ? 'The new colours are too small here: click them or drag a tighter area' : 'These colours are already sampled'));
+      else if (v?.full) app.toast(app.t('The colour range is now full (64 samples): some colours were left out'));
+    }).catch(() => {});
+  }
+
   // ------------------------------------------------------------------ drawing
 
   draw(g, stage) {
     if (this.app.ui.fullscreen) return;
+    this.drawWbLoupe(g, stage);
     const gesture = stage.gesture?.tool;
+    if (gesture?.kind === 'pick' && gesture.area && dist(gesture.start, gesture.at) > 2) {
+      // the rectangle being drawn: a light line on a dark casing
+      const x = Math.min(gesture.start.x, gesture.at.x), y = Math.min(gesture.start.y, gesture.at.y);
+      const w = Math.abs(gesture.at.x - gesture.start.x), h = Math.abs(gesture.at.y - gesture.start.y);
+      g.save();
+      g.lineWidth = 3;
+      g.strokeStyle = 'rgba(0,0,0,.55)';
+      g.strokeRect(x, y, w, h);
+      g.lineWidth = 1.5;
+      g.strokeStyle = '#fff';
+      g.strokeRect(x, y, w, h);
+      g.restore();
+    }
     switch (this.app.ui.panel) {
       case 'crop':
         this.drawCrop(g, stage, gesture);
@@ -762,6 +972,11 @@ export class Tools {
         break;
     }
   }
+}
+
+// A mask component's shape as the state has it.
+function currentMaskShape(app, id, comp) {
+  return (app.state.settings.masks || []).find((m) => m.id === id)?.components?.[comp]?.shape || {};
 }
 
 // Where a mask component's pin sits (`component_pin`): a radial gradient's centre, a linear
