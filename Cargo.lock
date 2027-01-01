@@ -25,6 +25,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "adler32furious"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5a7de6b57eacbfc41e2b56113b8ddc1e884ec7f65c10f8613d90923444f195bc"
+
+[[package]]
 name = "aead"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1394,12 +1400,13 @@ dependencies = [
 
 [[package]]
 name = "flate2"
-version = "1.1.11"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
+checksum = "975a0ab832310b6b56696e262b2e54af2f39ef6bdf51a5b82a2f559d5e3986c7"
 dependencies = [
  "crc32fast",
  "miniz_oxide 0.9.1",
+ "sirocco",
  "zlib-rs",
 ]
 
@@ -2370,7 +2377,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-cameras"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "block2",
  "chrono",
@@ -2384,7 +2391,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-catalog"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "chrono",
  "craft-i18n",
@@ -2406,7 +2413,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-codecs"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "bytemuck",
  "craft-cms",
@@ -2433,7 +2440,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-color"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "craft-color-transform",
  "lightcraft-geom",
@@ -2443,7 +2450,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-denoise-core"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "lightcraft-raster",
  "miniz_oxide 0.9.1",
@@ -2458,7 +2465,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-develop"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "craft-mime",
  "lightcraft-color",
@@ -2471,7 +2478,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-engine"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "ab_glyph",
  "bytemuck",
@@ -2529,7 +2536,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-faces"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "matrixmultiply",
  "ndarray",
@@ -2543,7 +2550,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-fetch"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "craft-http-url",
  "log",
@@ -2557,7 +2564,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-film"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "libm",
 ]
@@ -2565,7 +2572,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-geocode"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "craft-zip",
  "libc",
@@ -2575,7 +2582,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-geom"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "serde",
 ]
@@ -2583,7 +2590,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-gpu"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "bytemuck",
  "lightcraft-color",
@@ -2600,7 +2607,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-immich"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "lightcraft-fetch",
  "log",
@@ -2611,7 +2618,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-inpaint"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "craft-develop",
  "rayon",
@@ -2620,7 +2627,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-lensdb"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "craft-xml",
  "libc",
@@ -2631,7 +2638,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-merge"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "lightcraft-codecs",
  "lightcraft-color",
@@ -2649,7 +2656,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-meta"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "chrono",
  "craft-heif",
@@ -2664,7 +2671,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-pipeline"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "craft-cms",
  "craft-color",
@@ -2688,7 +2695,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-preview"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "craft-image-codecs",
  "libc",
@@ -2700,7 +2707,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-raster"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "lightcraft-color",
  "lightcraft-geom",
@@ -2711,7 +2718,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-raw"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "chrono",
  "craft-color",
@@ -2733,7 +2740,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-scenes"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "lightcraft-color",
  "lightcraft-raster",
@@ -2744,7 +2751,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-slideshow"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "lightcraft-raster",
  "serde",
@@ -2754,7 +2761,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-sysmem"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "windows-sys 0.101.0",
 ]
@@ -2762,7 +2769,7 @@ dependencies = [
 [[package]]
 name = "lightcraft-wincolor"
 version = "0.24.0"
-source = "git+https://github.com/storytold/lightcraft?branch=main#1c88f52e202c593efaf1304e35c0140e2a3fc9c0"
+source = "git+https://github.com/storytold/lightcraft?branch=main#a1ab7a246bb43e9f9a48c50a38cf8afe8214df54"
 dependencies = [
  "windows-sys 0.101.0",
 ]
@@ -4026,6 +4033,16 @@ name = "siphasher"
 version = "1.0.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cec46f711611ccc34f2e73b2c8a1ae785dc993c84467a374c7f9f70cc30acfb5"
+
+[[package]]
+name = "sirocco"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe0bb60b4d32f2b470fe03345e9595395ea33f6ae1e41d2b2d83a8d7efe03fab"
+dependencies = [
+ "adler32furious",
+ "crc32fast",
+]
 
 [[package]]
 name = "slab"
